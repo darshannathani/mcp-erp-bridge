@@ -289,6 +289,13 @@ FAILURES = {
     "other operation": httpx.Response(200, content=reply("Z_PO_LOCK")),
     "no counter": httpx.Response(200, content=reply("Z_PO_CHANGE")),
     "bad counter": httpx.Response(200, content=reply("Z_PO_CHANGE", fields(CHGCNT="x"))),
+    "refusal without id and number": httpx.Response(
+        200, content=reply("Z_PO_CHANGE", type_="E", number="").replace(b">ZM<", b"><")
+    ),
+    "refusal of another kind": httpx.Response(
+        200, content=reply("Z_PO_CHANGE", type_="E", number="042").replace(b">ZM<", b">XX<")
+    ),
+    "refusal with a short number": httpx.Response(200, content=reply("Z_PO_CHANGE", type_="E", number="42")),
 }
 
 
@@ -550,23 +557,141 @@ def test_on_call_sees_a_refusal(erp):
     assert error == "E ZM 042: Below received"
 
 
-@pytest.mark.parametrize("answer", [None, httpx.ReadTimeout("x"), refused("Z_PO_CHANGE", "042")])
-def test_a_failing_callback_changes_nothing(erp, answer, caplog):
-    async def broken(*args):
-        raise RuntimeError(f"cannot store {PASSWORD}")
+async def raises(*args):
+    raise RuntimeError(f"cannot store {PASSWORD}")
 
+
+async def raises_cancelled(*args):
+    raise asyncio.CancelledError
+
+
+async def hangs(*args):
+    await asyncio.sleep(1)
+
+
+@pytest.mark.parametrize(
+    "broken, logged", [(raises, "RuntimeError"), (raises_cancelled, "CancelledError"), (hangs, "TimeoutError")]
+)
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        (None, None),
+        (httpx.ReadTimeout("x"), OutcomeUnknown),
+        (refused("Z_PO_CHANGE", "042"), ErpRefused),
+    ],
+    ids=["success", "unknown", "refused"],
+)
+def test_a_failing_callback_changes_nothing(erp, broken, logged, answer, expected, caplog):
     if answer is not None:
         erp.answers["Z_PO_CHANGE"] = answer
-    expected = {None: None, httpx.ReadTimeout: OutcomeUnknown, httpx.Response: ErpRefused}[
-        None if answer is None else type(answer)
-    ]
+    settings = short_timeouts(audit_timeout_seconds=0.05)
 
     if expected is None:
-        in_session(erp, change, on_call=broken)
+        in_session(erp, change, on_call=broken, settings=settings)
     else:
         with pytest.raises(expected):
-            in_session(erp, change, on_call=broken)
+            in_session(erp, change, on_call=broken, settings=settings)
 
-    assert erp.names().count("Z_PO_CHANGE") == 1
-    assert "RuntimeError" in caplog.text
+    assert erp.names() == ["Z_LOGON", "Z_PO_CHANGE", "Z_LOGOFF"]
+    assert logged in caplog.text
     assert PASSWORD not in caplog.text
+
+
+# --- cancellation ---
+
+
+def cancel_a_change(erp, cancel_during):
+    """Cancel change() once the named thing is running, and again during the audit record."""
+    records = []
+
+    async def run():
+        running = {"request": asyncio.Event(), "record": asyncio.Event()}
+
+        async def answer(request):
+            running["request"].set()
+            if cancel_during == "request":
+                await asyncio.sleep(30)
+            return ok("Z_PO_CHANGE")
+
+        async def on_call(operation, request, result, error):
+            if operation == "Z_PO_CHANGE":
+                running["record"].set()
+                await asyncio.sleep(0.05)
+                records.append((request["XREF"], result, error))
+
+        async def body():
+            async with client_for(erp, on_call=on_call).session() as session:
+                await change(session)
+
+        erp.answers["Z_PO_CHANGE"] = answer
+        task = asyncio.create_task(body())
+        await asyncio.wait_for(running[cancel_during].wait(), 2)
+        task.cancel()
+        await asyncio.wait_for(running["record"].wait(), 2)
+        await asyncio.sleep(0.01)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(run())
+    return records
+
+
+def test_a_change_cancelled_in_flight_is_recorded_as_unknown(erp):
+    records = cancel_a_change(erp, "request")
+
+    assert records == [("change-1", None, "cancelled, outcome unknown")]
+    assert erp.names() == ["Z_LOGON", "Z_PO_CHANGE", "Z_LOGOFF"]
+
+
+def test_a_cancellation_during_the_record_still_cancels_and_keeps_the_record(erp):
+    [(_, result, error)] = cancel_a_change(erp, "record")
+
+    assert (result["CHGCNT"], error) == ("4", None)
+
+
+# --- secrets ---
+
+# The password holds the user name, so removing the name first would leave the rest.
+QUOTING_SETTINGS = dataclasses.replace(SETTINGS, erp_password="BRIDGE-pw")
+QUOTING = f"user BRIDGE, password BRIDGE-pw, session {SESSION_ID}"
+REDACTED = "user [removed], password [removed], session [removed]"
+
+
+def test_a_refusal_that_quotes_secrets_is_redacted(erp):
+    erp.answers["Z_PO_CHANGE"] = refused("Z_PO_CHANGE", "042", QUOTING)
+    calls, on_call = recorder()
+
+    with pytest.raises(ErpRefused) as raised:
+        in_session(erp, change, on_call=on_call, settings=QUOTING_SETTINGS)
+
+    _, _, result, error = calls[1]
+    assert raised.value.message == result["RETURN"]["MESSAGE"] == REDACTED
+    assert str(raised.value) == f"042 {REDACTED}"
+    assert error == f"E ZM 042: {REDACTED}"
+
+
+def test_a_result_is_redacted_but_what_the_caller_gets_is_not(erp):
+    calls, on_call = recorder()
+
+    entries = in_session(erp, lambda s: s.history("4500004711"), on_call=on_call)
+
+    assert calls[1][2]["ITEM"][0]["UNAME"] == "[removed]"
+    assert entries[0].user == "BRIDGE"
+
+
+def test_a_fault_that_quotes_secrets_is_redacted(erp):
+    erp.answers["Z_PO_CHANGE"] = httpx.Response(
+        500,
+        content=envelope(
+            "<SOAP-ENV:Fault><faultcode>SOAP-ENV:Client</faultcode>"
+            f"<faultstring>{QUOTING}</faultstring></SOAP-ENV:Fault>"
+        ),
+    )
+    calls, on_call = recorder()
+
+    with pytest.raises(OutcomeUnknown) as raised:
+        in_session(erp, change, on_call=on_call, settings=QUOTING_SETTINGS)
+
+    assert str(raised.value) == f"Z_PO_CHANGE: HTTP 500: SOAP fault: {REDACTED}"
+    assert calls[1][3] == f"HTTP 500: SOAP fault: {REDACTED}"

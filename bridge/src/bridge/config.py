@@ -17,6 +17,7 @@ class Limits:
     approval_expiry_minutes: int
     erp_timeout_seconds: int
     erp_logoff_timeout_seconds: int
+    audit_timeout_seconds: int
     lock_retry_interval_seconds: int
     lock_retry_total_seconds: int
     checking_window_minutes: int

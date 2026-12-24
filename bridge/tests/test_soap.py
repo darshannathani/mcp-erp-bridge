@@ -139,6 +139,11 @@ def test_an_external_entity_is_never_expanded(tmp_path):
         reply("Z_PO_UNLOCK"),  # an answer to something else
         reply("Z_PO_LOCK", type_="W"),
         reply("Z_PO_LOCK", "<extra/>", type_="E", number="020"),  # an error carries RETURN only
+        reply("Z_PO_LOCK", type_="E", number="").replace(b">ZM<", b"><"),
+        reply("Z_PO_LOCK", type_="E", number="020").replace(b">ZM<", b">XX<"),
+        reply("Z_PO_LOCK", type_="E", number="20"),
+        reply("Z_PO_LOCK", type_="E", number="0200"),
+        reply("Z_PO_LOCK", type_="E", number="abc"),
         envelope(f'<ns2:Z_PO_LOCKResponse xmlns:ns2="{NS}"/>'),
         envelope(
             f'<ns2:Z_PO_LOCKResponse xmlns:ns2="{NS}"><ns2:RETURN><ns2:TYPE>E</ns2:TYPE>'

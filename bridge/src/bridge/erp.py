@@ -3,6 +3,8 @@
 The rule that matters: a change is never written twice. Z_PO_CHANGE is sent at most once per
 call, and it ends in one of three ways: success, ErpRefused (the ERP said no, nothing was
 written) or OutcomeUnknown (anything else; it may have been written).
+
+Cancelling change() also means the outcome is unknown: the request may be on its way.
 """
 
 import asyncio
@@ -129,11 +131,15 @@ class ErpClient:
             result = reply.as_dict()
             if reply.type == "E":
                 refusal = ErpLocked if reply.number == _LOCKED else ErpRefused
-                raise refusal(reply.number, reply.message)
+                raise refusal(reply.number, self._redact(reply.message, fields.get("SESSION_ID")))
             value = read(reply.element) if read else None
         except ErpRefused as refusal:
             error = f"E {reply.id} {refusal.code}: {refusal.message}"
             await self._report(operation, fields, result, error)
+            raise
+        except asyncio.CancelledError:
+            if operation == _CHANGE:
+                await self._report(operation, fields, None, "cancelled, outcome unknown")
             raise
         except Exception as exception:
             # Deliberately everything: whatever went wrong after sending, a change
@@ -178,12 +184,19 @@ class ErpClient:
             return f"no reply within {self._timeout(operation)} s"
         if not isinstance(exception, soap.BadReply):
             return type(exception).__name__
-        reason = str(exception)
-        # A fault may quote the request.
-        for secret in (self._settings.erp_password, fields.get("SESSION_ID")):
-            if secret:
-                reason = reason.replace(secret, _REMOVED)
-        return reason
+        return self._redact(str(exception), fields.get("SESSION_ID"))
+
+    def _redact(self, value, session_id: str | None):
+        """Remove secrets from text the ERP sent, which may quote the request."""
+        if isinstance(value, dict):
+            return {name: self._redact(item, session_id) for name, item in value.items()}
+        if isinstance(value, list):
+            return [self._redact(item, session_id) for item in value]
+        secrets = (self._settings.erp_password, self._settings.erp_user, session_id)
+        # Longest first: one secret may hold another.
+        for secret in sorted(filter(None, secrets), key=len, reverse=True):
+            value = value.replace(secret, _REMOVED)
+        return value
 
     async def _report(
         self, operation: str, fields: dict, result: dict | None, error: str | None
@@ -191,12 +204,32 @@ class ErpClient:
         if self._on_call is None:
             return
         request = {name: value for name, value in fields.items() if name != "PASSWORD"}
+        if result is not None:
+            result = self._redact(result, fields.get("SESSION_ID"))
         for values in (request, result):
             if values and "SESSION_ID" in values:
                 values["SESSION_ID"] = _REMOVED
+        # A task of its own, shielded: cancelling the caller does not drop the record. The
+        # cancellation waits for it, which the time limit in _record bounds, and then goes on.
+        record = asyncio.create_task(self._record(operation, request, result, error))
+        cancellation = None
+        while not record.done():
+            try:
+                await asyncio.shield(record)
+            except asyncio.CancelledError as cancelled:
+                cancellation = cancelled
+        if cancellation:
+            raise cancellation
+
+    async def _record(
+        self, operation: str, request: dict, result: dict | None, error: str | None
+    ) -> None:
+        """Run on_call. Nothing it does changes the outcome of the ERP call."""
         try:
-            await self._on_call(operation, request, result, error)
-        except Exception as exception:
+            async with asyncio.timeout(self._settings.limits.audit_timeout_seconds):
+                await self._on_call(operation, request, result, error)
+        except (Exception, asyncio.CancelledError) as exception:
+            # In this task a CancelledError is the callback's own, never the caller's.
             # Type only: the message may hold a secret.
             log.error("on_call for %s failed with %s", operation, type(exception).__name__)
 

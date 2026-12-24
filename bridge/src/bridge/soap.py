@@ -59,8 +59,12 @@ def parse_reply(operation: str, content: bytes) -> Reply:
     reply = Reply(element, *(_text(result, name) for name in ("TYPE", "ID", "NUMBER", "MESSAGE")))
     if reply.type not in ("S", "E"):
         raise BadReply("RETURN/TYPE is neither S nor E")
-    if reply.type == "E" and len(element) != 1:
-        raise BadReply("An error reply holds more than RETURN")
+    if reply.type == "E":
+        # Only the ERP's own error is taken as proof that nothing was written.
+        if reply.id != "ZM" or not re.fullmatch("[0-9]{3}", reply.number):
+            raise BadReply("RETURN is not an ERP error number")
+        if len(element) != 1:
+            raise BadReply("An error reply holds more than RETURN")
     return reply
 
 
