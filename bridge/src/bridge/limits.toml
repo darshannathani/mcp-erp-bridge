@@ -1,0 +1,21 @@
+# Every limit the bridge enforces.
+
+# How far ahead a delivery date may be moved
+max_days_ahead = 365
+# How much a quantity may change, either way, in percent of the current one
+max_quantity_change_percent = 50
+reason_min_length = 10
+reason_max_length = 200
+
+# How long a proposal waits for a person
+approval_expiry_minutes = 30
+
+erp_timeout_seconds = 10
+lock_retry_interval_seconds = 5
+lock_retry_total_seconds = 60
+# How long a lost reply is investigated before a person is asked
+checking_window_minutes = 10
+max_resends = 1
+
+# Per agent. The environment variable TOOL_CALLS_PER_MINUTE overrides this.
+tool_calls_per_minute = 60
