@@ -10,3 +10,5 @@ services:
   bridge:
     environment:
       TOOL_CALLS_PER_MINUTE: "1000"
+      # A second agent, to test that one can't see what another proposed
+      AGENT_TOKENS: "${AGENT_TOKENS:?copy .env.example to .env},other-agent:test-only-other-agent-token"
