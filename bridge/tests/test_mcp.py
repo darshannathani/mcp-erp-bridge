@@ -237,3 +237,76 @@ def test_rate_limit_defaults_to_the_configured_one(server):
 def test_duplicate_tool_names_are_refused(tools):
     with pytest.raises(ValueError):
         McpServer(tools + tools[:1])
+
+
+def _returning(value):
+    async def handler(arguments, agent):
+        return {"value": value}
+
+    return McpServer([Tool("n", "N", "N", {"type": "object"}, {"type": "object"}, handler)])
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        Decimal("1E+100000000"),  # int() of this would block for minutes
+        Decimal("Infinity"),
+        Decimal("NaN"),
+        Decimal("0.1000000000000000000001"),  # a float would round it
+        Decimal("1E-400"),  # a float would make it zero
+    ],
+)
+def test_a_returned_number_that_cannot_be_sent_exactly_is_refused(value):
+    answer = send(_returning(value), *make_request(name="n"))
+
+    assert_error(answer, 200, -32603)
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (Decimal("100.000"), "100"),
+        (Decimal("0.100"), "0.1"),
+        (Decimal("123456789.125"), "123456789.125"),
+        (Decimal("0E+100000000"), "0"),
+    ],
+)
+def test_returned_decimals_are_exact(value, text):
+    _, call = send(_returning(value), *make_request(name="n"))
+
+    assert call["result"]["content"][0]["text"] == f'{{"value": {text}}}'
+
+
+@pytest.mark.parametrize(
+    ("schema", "value"),
+    [
+        ({"type": "integer"}, 0.2),
+        ({"type": "number", "maximum": 0.1}, 0.2),
+        ({"type": "array", "items": {"type": "integer"}}, {"a": [0.2]}),
+    ],
+)
+def test_validation_messages_show_plain_numbers(schema, value):
+    input_schema = {"type": "object", "properties": {"q": schema}}
+    server = McpServer([Tool("n", "N", "N", input_schema, {"type": "object"}, None)])
+
+    _, call = send(server, *make_request(name="n", arguments={"q": value}))
+
+    text = call["result"]["content"][0]["text"]
+    assert "0.2" in text
+    assert "Decimal" not in text
+
+
+def test_missing_required_argument():
+    input_schema = {"type": "object", "properties": {"line": {"type": "integer"}}, "required": ["line"]}
+    server = McpServer([Tool("n", "N", "N", input_schema, {"type": "object"}, None)])
+
+    status, call = send(server, *make_request(name="n"))
+
+    assert status == 200
+    assert call["result"]["isError"] is True
+    assert "'line' is a required property" in call["result"]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("method", ["ping", "initialize"])
+def test_methods_this_version_does_not_have(server, method):
+    assert_error(send(server, *make_request(method)), 404, -32601)

@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import math
+import re
 import time
 import traceback
 from collections import defaultdict, deque
@@ -29,6 +30,10 @@ _SERVER_INFO = {"name": "mcp-erp-bridge", "version": "0.1.0"}
 _CACHE_HINTS = {"ttlMs": 300_000, "cacheScope": "private"}
 _META_VERSION = "io.modelcontextprotocol/protocolVersion"
 _META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+# How a Decimal shows up in a jsonschema message.
+_DECIMAL_REPR = re.compile(r"Decimal\('([^']*)'\)")
+# A tool result never needs a longer number, and int() of a huge one takes minutes.
+_MAX_INTEGER_DIGITS = 100
 
 log = logging.getLogger(__name__)
 
@@ -121,7 +126,7 @@ class McpServer:
         problem = best_match(self._validators[tool.name].iter_errors(arguments))
         if problem:
             where = ".".join(["arguments", *map(str, problem.absolute_path)])
-            return _failed(f"Invalid {where}: {problem.message}")
+            return _failed(f"Invalid {where}: {_DECIMAL_REPR.sub(r'\1', problem.message)}")
         try:
             content = await tool.handler(arguments, agent)
         except ToolError as error:
@@ -230,9 +235,18 @@ def _failed(message: str) -> dict:
 
 
 def _plain_number(value: object) -> int | float:
-    if isinstance(value, Decimal):
-        return int(value) if value == value.to_integral_value() else float(value)
-    raise TypeError(f"{type(value).__name__} is not JSON serializable")
+    """A Decimal as the JSON number with exactly its value. Refused if there is none."""
+    if not isinstance(value, Decimal):
+        raise TypeError(f"{type(value).__name__} is not JSON serializable")
+    # The size is checked before anything is computed with the value.
+    if value.is_finite() and not (value and value.adjusted() >= _MAX_INTEGER_DIGITS):
+        if value == value.to_integral_value():
+            return int(value)
+        # A float is written as its shortest repr, so this tests what will be sent.
+        number = float(value)
+        if Decimal(repr(number)) == value:
+            return number
+    raise ValueError("A tool returned a number that can't be sent exactly")
 
 
 def _error(request: jsonrpc.Request | None, error: RpcError) -> tuple[int, dict]:
