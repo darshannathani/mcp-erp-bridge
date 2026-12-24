@@ -14,6 +14,7 @@ ENVIRONMENT = {
     "ERP_CHANGE_URL": "http://erp.test/change",
     "ERP_USER": "BRIDGE",
     "ERP_PASSWORD": "erp-secret",
+    "DATABASE_URL": "postgresql://bridge_app:db-secret@store.test/bridge",
 }
 
 
@@ -143,6 +144,8 @@ def test_settings():
     assert (settings.erp_user, settings.erp_password) == ("BRIDGE", "erp-secret")
     assert "test-token" not in repr(settings)
     assert "erp-secret" not in repr(settings)
+    assert settings.database_url == "postgresql://bridge_app:db-secret@store.test/bridge"
+    assert "db-secret" not in repr(settings)
     assert "BRIDGE" not in repr(settings)
     assert str(Settings.from_env(ENVIRONMENT | {"TIMEZONE": "Europe/Helsinki"}).timezone) == "Europe/Helsinki"
 

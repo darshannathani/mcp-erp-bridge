@@ -23,6 +23,7 @@ SETTINGS = Settings(
     erp_change_url="http://erp.test/change",
     erp_user="BRIDGE",
     erp_password=PASSWORD,
+    database_url="postgresql://bridge_app@store.test/bridge",
     timezone=ZoneInfo("UTC"),
     limits=load_limits({}),
 )

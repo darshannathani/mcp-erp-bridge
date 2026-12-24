@@ -44,14 +44,14 @@ def check_quantity(order: Order, line: int, new: Decimal, limits: Limits) -> Non
     percent = limits.max_quantity_change_percent
     lowest = current * (100 - percent) / 100
     highest = current * (100 + percent) / 100
-    reason = f"within {percent}% of the current {_plain(current)}"
+    reason = f"within {percent}% of the current {plain(current)}"
     if item.received > lowest:
         lowest = item.received
-        reason += f", and not below the {_plain(item.received)} already received"
+        reason += f", and not below the {plain(item.received)} already received"
     # Rounded inwards, so that both stated bounds are themselves allowed. Never zero.
     lowest = max(lowest.quantize(_STEP, rounding=ROUND_CEILING), _STEP)
     highest = highest.quantize(_STEP, rounding=ROUND_FLOOR)
-    allowed = f"between {_plain(lowest)} and {_plain(highest)} ({reason})"
+    allowed = f"between {plain(lowest)} and {plain(highest)} ({reason})"
 
     # The new quantity is never printed or computed with: its exponent may be enormous.
     if not new.is_finite():
@@ -64,7 +64,7 @@ def check_quantity(order: Order, line: int, new: Decimal, limits: Limits) -> Non
         raise RuleBroken(f"Quantity must be {allowed}.")
     if new == current:
         raise RuleBroken(
-            f"Quantity must differ from the current {_plain(current)}. It must be {allowed}."
+            f"Quantity must differ from the current {plain(current)}. It must be {allowed}."
         )
 
 
@@ -102,6 +102,6 @@ def _has_too_many_decimals(value: Decimal) -> bool:
     return excess > 0 and any(digits[-excess:])
 
 
-def _plain(value: Decimal) -> str:
+def plain(value: Decimal) -> str:
     """100, not 100.000 or 1E+2."""
     return f"{value.normalize():f}"

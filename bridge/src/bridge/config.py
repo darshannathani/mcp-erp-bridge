@@ -58,6 +58,7 @@ class Settings:
     erp_change_url: str
     erp_user: str = field(repr=False)
     erp_password: str = field(repr=False)
+    database_url: str = field(repr=False)  # holds a password
     timezone: ZoneInfo
     limits: Limits
 
@@ -71,6 +72,7 @@ class Settings:
             erp_change_url=env["ERP_CHANGE_URL"],
             erp_user=env["ERP_USER"],
             erp_password=env["ERP_PASSWORD"],
+            database_url=env["DATABASE_URL"],
             timezone=ZoneInfo(env.get("TIMEZONE") or "UTC"),
             limits=load_limits(env),
         )

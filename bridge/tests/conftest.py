@@ -1,10 +1,71 @@
+import asyncio
 import json
+import sys
+import time
+from pathlib import Path
 
+import psycopg
 import pytest
 
 from bridge.mcp import Tool, ToolError
 
 VERSION = "2026-07-28"
+STORE_SCRIPTS = Path(__file__).parents[2] / "store"
+_PASSWORDS = {"postgres": "test-admin", "bridge_app": "test-bridge", "approval_app": "test-approval"}
+
+
+def run(coroutine):
+    """asyncio.run, on a loop psycopg can use: its async mode refuses Windows' default one."""
+    factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    return asyncio.run(coroutine, loop_factory=factory)
+
+
+@pytest.fixture(scope="session")
+def database():
+    """PostgreSQL set up by the scripts in store/. Maps a user name to its database URL."""
+    from testcontainers.core.container import DockerContainer
+
+    container = (
+        DockerContainer("postgres:17-alpine")
+        .with_env("POSTGRES_DB", "bridge")
+        .with_env("POSTGRES_PASSWORD", _PASSWORDS["postgres"])
+        .with_env("BRIDGE_DB_PASSWORD", _PASSWORDS["bridge_app"])
+        .with_env("APPROVAL_DB_PASSWORD", _PASSWORDS["approval_app"])
+        .with_volume_mapping(str(STORE_SCRIPTS), "/docker-entrypoint-initdb.d", "ro")
+        .with_exposed_ports(5432)
+    )
+    with container:
+        address = f"{container.get_container_host_ip()}:{container.get_exposed_port(5432)}"
+        urls = {
+            user: f"postgresql://{user}:{password}@{address}/bridge"
+            for user, password in _PASSWORDS.items()
+        }
+        # The server only listens on the network once the scripts have run.
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                psycopg.connect(urls["bridge_app"], connect_timeout=2).close()
+                break
+            except psycopg.OperationalError:
+                if time.monotonic() > deadline:
+                    raise RuntimeError(container.get_logs()) from None
+                time.sleep(0.5)
+        yield urls
+
+
+@pytest.fixture
+def db(database):
+    """The same, with empty tables."""
+    with psycopg.connect(database["postgres"], autocommit=True) as admin:
+        admin.execute("TRUNCATE changes, audit_log")
+    return database
+
+
+def query(url, sql, *params):
+    """Run one statement as the given user and return its rows, if any."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        cursor = connection.execute(sql, params or None)
+        return cursor.fetchall() if cursor.description else []
 
 
 async def _echo(arguments, agent):

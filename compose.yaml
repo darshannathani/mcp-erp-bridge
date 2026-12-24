@@ -55,9 +55,32 @@ services:
       timeout: 5s
       retries: 10
 
+  # Proposed changes and the audit log. Only the bridge and the approval page reach it.
+  store:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: bridge
+      POSTGRES_PASSWORD: ${STORE_ADMIN_PASSWORD:?copy .env.example to .env}
+      BRIDGE_DB_PASSWORD: ${BRIDGE_DB_PASSWORD:?copy .env.example to .env}
+      APPROVAL_DB_PASSWORD: ${APPROVAL_DB_PASSWORD:?copy .env.example to .env}
+    volumes:
+      - store-data:/var/lib/postgresql/data
+      # Run once, when the database is first created.
+      - ./store:/docker-entrypoint-initdb.d:ro
+    networks: [bridge_data, approval_data]
+    healthcheck:
+      # Over TCP: while the scripts run, the server does not listen there yet.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "bridge"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
 networks:
   erp_back:
   erp_front:
+  bridge_data:
+  approval_data:
 
 volumes:
   erp-db-data:
+  store-data:
