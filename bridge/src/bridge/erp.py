@@ -246,7 +246,14 @@ class ErpSession:
         await self._call("Z_PO_LOCK", {"EBELN": number})
 
     async def read(self, number: str) -> Order:
-        return await self._call("Z_PO_READ", {"EBELN": number}, soap.read_order)
+        def read_it(element) -> Order:
+            order = soap.read_order(element)
+            # Everything after trusts that this is the order asked for.
+            if order.number != number:
+                raise soap.BadReply("The reply is about another order")
+            return order
+
+        return await self._call("Z_PO_READ", {"EBELN": number}, read_it)
 
     async def change(
         self,

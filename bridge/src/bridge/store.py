@@ -2,6 +2,9 @@
 
 The database enforces the life of a change (see store/01-schema.sql): this code can propose
 and report progress, but it can not approve.
+
+A write that fails raises StoreUnavailable if it was certainly not made, and
+StoreOutcomeUnknown if it may have been: the statement that commits it was on its way.
 """
 
 import contextlib
@@ -64,7 +67,14 @@ class LineBusy(Exception):
 
 
 class StoreUnavailable(Exception):
-    """The database could not be reached or did not finish. The message holds no secrets."""
+    """The database did not do the work: nothing was written. The message holds no secrets."""
+
+
+class StoreOutcomeUnknown(Exception):
+    """A write that was not confirmed. It may have been made. The message holds no secrets.
+
+    Deliberately not a StoreUnavailable, so that it is never taken to mean "not written".
+    """
 
 
 class Store:
@@ -102,7 +112,10 @@ class Store:
         # Twice more in case the change in the way finishes between the two statements.
         for _ in range(3):
             busy = None
-            async with self._connect() as connection, connection.transaction():
+            async with (
+                self._connect() as (connection, committing),
+                connection.transaction(),
+            ):
                 await self._expire(connection, "AND order_number = %s AND line = %s", (order_number, line))
                 cursor = connection.cursor(row_factory=class_row(Change))
                 await cursor.execute(
@@ -121,6 +134,8 @@ class Store:
                         (order_number, line),
                     )
                     busy = await cursor.fetchone()
+                else:
+                    committing()  # the block ends here, and that sends COMMIT
             if change:
                 return change
             if busy:
@@ -137,7 +152,8 @@ class Store:
             "UPDATE changes SET state = 'saving' WHERE id ="
             " (SELECT id FROM changes WHERE state = 'approved'"
             "  ORDER BY decided_at FOR UPDATE SKIP LOCKED LIMIT 1)"
-            " RETURNING *"
+            " RETURNING *",
+            writes=True,
         )
         return rows[0] if rows else None
 
@@ -155,13 +171,15 @@ class Store:
         statement = sql.SQL("UPDATE changes SET {} WHERE id = %s AND state = %s").format(
             sql.SQL(", ").join(assignments)
         )
-        async with self._connect() as connection:
+        async with self._connect() as (connection, committing):
+            committing()
             cursor = await connection.execute(statement, (to_state, *fields.values(), id, from_state))
             return cursor.rowcount == 1
 
     async def recover_interrupted(self) -> int:
         """After a restart: what was being saved may or may not have been written."""
-        async with self._connect() as connection:
+        async with self._connect() as (connection, committing):
+            committing()
             cursor = await connection.execute(
                 "UPDATE changes SET state = 'checking', checking_since = now() WHERE state = 'saving'"
             )
@@ -174,7 +192,8 @@ class Store:
 
     async def expire_old(self) -> int:
         """Expire the pending changes whose time is up."""
-        async with self._connect() as connection:
+        async with self._connect() as (connection, committing):
+            committing()
             return await self._expire(connection)
 
     async def audit(
@@ -186,7 +205,7 @@ class Store:
         request: dict | None = None,
         result: dict | None = None,
     ) -> None:
-        """Write an audit row, without secrets. Raises StoreUnavailable if it was not written."""
+        """Write an audit row, without secrets."""
         row = (
             actor_kind,
             actor,
@@ -196,13 +215,15 @@ class Store:
             None if result is None else Jsonb(self._clean(result)),
         )
         try:
-            async with self._connect() as connection:
+            async with self._connect() as (connection, committing):
+                committing()
                 await connection.execute(
                     "INSERT INTO audit_log (actor_kind, actor, action, change_id, request, result)"
                     " VALUES (%s, %s, %s, %s, %s, %s)",
                     row,
                 )
         except psycopg.Error as error:
+            # The server answered and refused the row, so it is not written.
             # Type and code only: the message may quote the row.
             cause = f"{type(error).__name__} {error.sqlstate}"
             raise StoreUnavailable(cause) from None
@@ -237,8 +258,12 @@ class Store:
         )
         return cursor.rowcount
 
-    async def _changes(self, statement: str, params: tuple = ()) -> list[Change]:
-        async with self._connect() as connection:
+    async def _changes(
+        self, statement: str, params: tuple = (), writes: bool = False
+    ) -> list[Change]:
+        async with self._connect() as (connection, committing):
+            if writes:
+                committing()
             cursor = connection.cursor(row_factory=class_row(Change))
             await cursor.execute(statement, params)
             return await cursor.fetchall()
@@ -247,16 +272,23 @@ class Store:
     async def _connect(self):
         """A connection for one operation, so a restarted database needs no care.
 
-        Each statement commits by itself, unless a transaction is opened.
+        Each statement commits by itself, unless a transaction is opened. Yields the
+        connection and committing(), to be called before sending what commits a write.
         """
+        failure = StoreUnavailable
+
+        def committing() -> None:
+            nonlocal failure
+            failure = StoreOutcomeUnknown
+
         try:
             async with await psycopg.AsyncConnection.connect(
                 self._url, autocommit=True, connect_timeout=5
             ) as connection:
-                yield connection
+                yield connection, committing
         except (psycopg.OperationalError, psycopg.InterfaceError) as error:
             cause = f"{type(error).__name__} {error.sqlstate or ''}: {error}"
-            raise StoreUnavailable(self._redact(cause)) from None
+            raise failure(self._redact(cause)) from None
 
 
 # Who is acting, for the audit rows of ERP calls: (actor kind, actor, change ID).

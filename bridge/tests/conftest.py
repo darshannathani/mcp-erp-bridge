@@ -1,8 +1,12 @@
 import asyncio
+import contextlib
 import json
+import socket
 import sys
+import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import psycopg
 import pytest
@@ -119,3 +123,46 @@ def make_request(method="tools/call", name="echo", arguments=None, version=VERSI
 
 def encode(body):
     return json.dumps(body).encode()
+
+
+@contextlib.contextmanager
+def lossy(url, cut_on, deliver=True):
+    """A way to the database that breaks when the client sends cut_on. Yields its URL.
+
+    With deliver, the server gets the message and only its reply is lost.
+    """
+    target = urlsplit(url)
+    listener = socket.create_server(("127.0.0.1", 0))
+    sockets = [listener]
+
+    def pump(source, sink, cut, upwards):
+        with contextlib.suppress(OSError):
+            while data := source.recv(65536):
+                if upwards and cut_on in data:
+                    cut.set()
+                    if not deliver:
+                        break
+                elif not upwards and cut.is_set():
+                    break  # the server has answered, so it has done the work
+                sink.sendall(data)
+        for end in (source, sink):
+            with contextlib.suppress(OSError):
+                end.shutdown(socket.SHUT_RDWR)
+
+    def accept():
+        with contextlib.suppress(OSError):
+            while True:
+                client, _ = listener.accept()
+                server = socket.create_connection((target.hostname, target.port))
+                sockets.extend((client, server))
+                cut = threading.Event()
+                for args in ((client, server, cut, True), (server, client, cut, False)):
+                    threading.Thread(target=pump, args=args, daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    relay = f"127.0.0.1:{listener.getsockname()[1]}"
+    try:
+        yield f"postgresql://{target.username}:{target.password}@{relay}{target.path}?sslmode=disable"
+    finally:
+        for each in sockets:
+            each.close()

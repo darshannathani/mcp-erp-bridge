@@ -11,8 +11,15 @@ import pytest
 
 from bridge.config import Settings
 from bridge.erp import ErpClient, ErpUnavailable
-from bridge.store import LineBusy, Store, StoreUnavailable, acting_as, erp_audit
-from conftest import query, run
+from bridge.store import (
+    LineBusy,
+    Store,
+    StoreOutcomeUnknown,
+    StoreUnavailable,
+    acting_as,
+    erp_audit,
+)
+from conftest import lossy, query, run
 from test_app import ENVIRONMENT
 
 HALF_HOUR = timedelta(minutes=30)
@@ -491,3 +498,67 @@ def test_an_unreachable_store(caplog):
 
     assert "db-secret" not in str(error.value)
     assert error.value.__cause__ is None and error.value.__suppress_context__
+
+
+# Whether a failed write may have happened
+
+
+def states(db):
+    return [state for (state,) in query(db["postgres"], "SELECT state FROM changes")]
+
+
+def test_a_change_whose_commit_is_not_confirmed(db):
+    with lossy(db["bridge_app"], b"COMMIT") as url, pytest.raises(StoreOutcomeUnknown) as error:
+        create(Store(url))
+
+    assert states(db) == ["pending"]
+    assert "test-bridge" not in str(error.value)
+
+
+@pytest.mark.parametrize("cut_on", [b"BEGIN", b"INSERT INTO changes"])
+def test_a_change_that_fails_before_the_commit_is_not_stored(db, cut_on):
+    with lossy(db["bridge_app"], cut_on) as url, pytest.raises(StoreUnavailable):
+        create(Store(url))
+
+    assert states(db) == []
+
+
+def writes(change_id):
+    """Every other write: how to call it, the state before and what it leaves behind."""
+    return {
+        "claim_approved": ("approved", lambda store: store.claim_approved(), "saving"),
+        "move": ("approved", lambda store: store.move(change_id, "approved", "saving"), "saving"),
+        "recover_interrupted": ("saving", lambda store: store.recover_interrupted(), "checking"),
+        "expire_old": ("pending", lambda store: store.expire_old(), "expired"),
+    }
+
+
+@pytest.mark.parametrize("name", list(writes(None)))
+def test_a_write_whose_reply_is_lost(db, store, name):
+    change = create(store, lifetime=timedelta(0) if name == "expire_old" else HALF_HOUR)
+    before, call, after = writes(change.id)[name]
+    reach(db, store, change.id, before)
+
+    with lossy(db["bridge_app"], b"UPDATE changes") as url, pytest.raises(StoreOutcomeUnknown):
+        run(call(Store(url)))
+
+    assert states(db) == [after]
+
+
+def test_an_audit_row_whose_reply_is_lost(db):
+    with lossy(db["bridge_app"], b"INSERT INTO audit_log") as url, pytest.raises(StoreOutcomeUnknown):
+        run(Store(url).audit("agent", "demo-agent", "t"))
+
+    assert len(audit_rows(db)) == 1
+
+
+@pytest.mark.parametrize("name", [*writes(None), "audit", "create_change"])
+def test_a_write_that_never_reaches_the_store(name):
+    store = Store("postgresql://bridge_app:db-secret@127.0.0.1:1/bridge")
+    calls = {key: call for key, (_, call, _) in writes(uuid.uuid4()).items()} | {
+        "audit": lambda store: store.audit("agent", "demo-agent", "t"),
+        "create_change": lambda store: store.create_change(**proposal()),
+    }
+
+    with pytest.raises(StoreUnavailable):
+        run(calls[name](store))

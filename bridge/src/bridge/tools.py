@@ -15,12 +15,26 @@ from bridge.erp import ErpClient, ErpRefused, ErpUnavailable
 from bridge.mcp import Tool, ToolError
 from bridge.models import Order
 from bridge.rules import RuleBroken, check_delivery_date, check_quantity, check_reason, plain
-from bridge.store import Change, LineBusy, Store, StoreUnavailable, acting_as
+from bridge.store import (
+    Change,
+    LineBusy,
+    Store,
+    StoreOutcomeUnknown,
+    StoreUnavailable,
+    acting_as,
+)
 
 log = logging.getLogger(__name__)
 
 ERP_DOWN = "The ERP is not answering. Nothing was changed. Try again later."
 STORE_DOWN = "The bridge's store is not available. Nothing was changed. Try again later."
+# A status is asked about a change that may well have been saved: no claim about changes.
+_NO_STATUS = "The bridge's store is not available, so the status can't be read. Ask again later."
+_NOT_CONFIRMED = (
+    "The bridge's store did not confirm the proposal, so it may or may not have been stored. "
+    "Nothing is written to the ERP unless a person decides so. Propose it again: if it was "
+    "stored, the answer names its change ID."
+)
 _NO_SUCH_CHANGE = "There is no change with this ID."
 _NEXT_STEP = (
     "A person must approve this on the approval page. Use get_change_status to follow it."
@@ -201,7 +215,9 @@ def build_tools(
             ),
         }
 
-    def tool(run, title, description, inputs, output, stores=False) -> Tool:
+    def tool(
+        run, title, description, inputs, output, stores=False, store_down=STORE_DOWN
+    ) -> Tool:
         """A tool whose every call is audited. stores: a result means a change was stored."""
         name = run.__name__
 
@@ -209,7 +225,7 @@ def build_tools(
             change_id = _parse_id(result.get("change_id") or arguments.get("change_id"))
             try:
                 await store.audit("agent", agent, name, change_id, arguments, result)
-            except StoreUnavailable as error:
+            except (StoreUnavailable, StoreOutcomeUnknown) as error:
                 log.error("The audit row of %s was not written: %s", name, error)
                 return False
             return True
@@ -229,7 +245,11 @@ def build_tools(
                         ) from None
                     except StoreUnavailable as error:
                         log.error("%s could not use the store: %s", name, error)
-                        raise ToolError(STORE_DOWN) from None
+                        raise ToolError(store_down) from None
+                    except StoreOutcomeUnknown as error:
+                        # Only storing a proposal writes anything a tool depends on.
+                        log.error("%s was not confirmed by the store: %s", name, error)
+                        raise ToolError(_NOT_CONFIRMED) from None
                 except ToolError as error:
                     await record(arguments, agent, {"error": str(error)})
                     raise
@@ -240,14 +260,14 @@ def build_tools(
                 # A stored proposal is reported even so: its row in changes records it,
                 # and saying that nothing was stored would be wrong.
                 if not await record(arguments, agent, result) and not stores:
-                    raise ToolError(STORE_DOWN)
+                    raise ToolError(store_down)
                 return result
 
         return Tool(name, title, description, _object(**inputs), output, handler)
 
     order_number = {
         "type": "string",
-        "pattern": r"^\d{10}$",
+        "pattern": r"^[0-9]{10}$",
         "maxLength": 10,
         "description": "Purchase order number, ten digits",
     }
@@ -359,6 +379,7 @@ def build_tools(
                 what_happened=_STRING,
                 detail={"type": ["string", "null"]},
             ),
+            store_down=_NO_STATUS,
         ),
     ]
 

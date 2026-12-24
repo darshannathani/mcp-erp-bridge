@@ -696,3 +696,11 @@ def test_a_fault_that_quotes_secrets_is_redacted(erp):
 
     assert str(raised.value) == f"Z_PO_CHANGE: HTTP 500: SOAP fault: {REDACTED}"
     assert calls[1][3] == f"HTTP 500: SOAP fault: {REDACTED}"
+
+
+def test_a_reply_about_another_order_is_refused(erp):
+    with pytest.raises(ErpUnavailable) as error:
+        in_session(erp, lambda session: session.read("4500009999"))
+
+    assert "another order" in str(error.value)
+    assert "4500004711" not in str(error.value)

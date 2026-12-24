@@ -5,17 +5,19 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
+import httpx
 import pytest
 from jsonschema import Draft202012Validator
 
 from bridge.config import Settings
-from bridge.erp import ErpRefused, ErpUnavailable
+from bridge.erp import ErpClient, ErpRefused, ErpUnavailable
 from bridge.mcp import McpServer
 from bridge.models import Order, OrderLine, OrderSummary
 from bridge.store import Store
 from bridge.tools import build_tools
-from conftest import encode, make_request, query, run
+from conftest import encode, lossy, make_request, query, run
 from test_app import ENVIRONMENT
+from test_erp import FakeErp as SoapErp
 
 NOW = datetime.now(UTC)
 TODAY = NOW.date()
@@ -224,7 +226,16 @@ def test_erp_text_stays_in_its_own_field(bridge):
 
 
 @pytest.mark.parametrize(
-    "number", ["450000471", "45000047111", "450000471A", "4500004711\n", " 4500004711", 4500004711]
+    "number",
+    [
+        "450000471",
+        "45000047111",
+        "450000471A",
+        "4500004711\n",
+        " 4500004711",
+        4500004711,
+        "\u0664\u0665\u0660\u0660\u0660\u0660\u0664\u0667\u0661\u0661",  # Arabic-Indic digits
+    ],
 )
 def test_order_numbers_have_ten_digits(bridge, number):
     error = bridge.call("get_purchase_order", {"order_number": number})
@@ -435,23 +446,67 @@ def test_an_erp_refusal_is_put_plainly(bridge):
     assert error == "The ERP refused the request (error ZM 001). Nothing was changed."
 
 
+STORE_DOWN = "The bridge's store is not available. Nothing was changed. Try again later."
+NO_STATUS = "The bridge's store is not available, so the status can't be read. Ask again later."
+
+
 @pytest.mark.parametrize(
-    ("tool", "arguments"),
+    ("tool", "arguments", "message"),
     [
-        ("find_purchase_orders", {}),
-        ("get_purchase_order", {"order_number": "4500004711"}),
-        ("propose_quantity_change", quantity()),
-        ("get_change_status", {"change_id": str(uuid.uuid4())}),
+        ("find_purchase_orders", {}, STORE_DOWN),
+        ("get_purchase_order", {"order_number": "4500004711"}, STORE_DOWN),
+        ("propose_quantity_change", quantity(), STORE_DOWN),
+        ("get_change_status", {"change_id": str(uuid.uuid4())}, NO_STATUS),
     ],
 )
-def test_the_store_is_not_available(caplog, tool, arguments):
+def test_the_store_is_not_available(caplog, tool, arguments, message):
     bridge = Bridge("postgresql://bridge_app:db-secret@127.0.0.1:1/bridge")
 
     error = bridge.call(tool, arguments)
 
-    assert error == "The bridge's store is not available. Nothing was changed. Try again later."
+    assert error == message
     assert "OperationalError" in caplog.text or "ConnectionTimeout" in caplog.text
     assert "db-secret" not in caplog.text
+
+
+def test_a_status_whose_audit_row_fails_says_nothing_about_changes(db, bridge):
+    change_id = bridge.call("propose_quantity_change", quantity())["change_id"]
+
+    with lossy(db["bridge_app"], b"INSERT INTO audit_log", deliver=False) as url:
+        error = Bridge(url).call("get_change_status", {"change_id": change_id})
+
+    assert error == NO_STATUS
+
+
+def test_a_proposal_whose_commit_is_not_confirmed(db, bridge):
+    with lossy(db["bridge_app"], b"COMMIT") as url:
+        error = Bridge(url).call("propose_quantity_change", quantity())
+
+    assert "may or may not have been stored" in error
+    assert "Nothing was changed" not in error
+    [(change_id, state)] = query(db["postgres"], "SELECT id::text, state FROM changes")
+    assert state == "pending"
+    assert change_id in bridge.call("propose_quantity_change", quantity())
+
+
+def test_a_proposal_that_fails_before_the_commit(db):
+    with lossy(db["bridge_app"], b"INSERT INTO changes") as url:
+        error = Bridge(url).call("propose_quantity_change", quantity())
+
+    assert error == STORE_DOWN
+    assert stored(db) == 0
+
+
+def test_a_reply_about_another_order_is_not_used(db, bridge):
+    soap_erp = SoapErp()  # answers every read with order 4500004711
+    erp = ErpClient(bridge.settings, transport=httpx.MockTransport(soap_erp))
+    bridge.tools = build_tools(erp, Store(db["bridge_app"]), bridge.settings, lambda: NOW)
+    bridge.server = McpServer(bridge.tools)
+
+    error = bridge.call("propose_quantity_change", quantity(order_number="4500009999"))
+
+    assert error == "The ERP is not answering. Nothing was changed. Try again later."
+    assert stored(db) == 0
 
 
 def test_a_stored_proposal_is_reported_even_if_its_audit_row_fails(db, bridge, caplog):
