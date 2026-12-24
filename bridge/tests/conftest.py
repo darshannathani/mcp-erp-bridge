@@ -30,7 +30,7 @@ def database():
     from testcontainers.core.container import DockerContainer
 
     container = (
-        DockerContainer("postgres:17-alpine")
+        DockerContainer("postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325")
         .with_env("POSTGRES_DB", "bridge")
         .with_env("POSTGRES_PASSWORD", _PASSWORDS["postgres"])
         .with_env("BRIDGE_DB_PASSWORD", _PASSWORDS["bridge_app"])

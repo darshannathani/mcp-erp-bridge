@@ -2,7 +2,7 @@ name: mcp-erp-bridge
 
 services:
   erp-db:
-    image: gvenzl/oracle-free:slim
+    image: gvenzl/oracle-free:23.26.4-slim@sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844
     environment:
       ORACLE_PASSWORD: ${ORACLE_PASSWORD:?copy .env.example to .env}
       APP_USER: ERP
@@ -40,7 +40,7 @@ services:
   # The only way from the bridge to the ERP, so that network faults can be added.
   # One proxy carries Z_PO_CHANGE and one everything else.
   faults:
-    image: ghcr.io/shopify/toxiproxy:2.13.0
+    image: ghcr.io/shopify/toxiproxy:2.13.0@sha256:5d3dae09bc185dcc5ff6cf43abf6062a4a720aff0c4306a471e773acdcd107aa
     command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
     volumes:
       - ./faults/toxiproxy.json:/config/toxiproxy.json:ro
@@ -57,7 +57,7 @@ services:
 
   # Proposed changes and the audit log. Only the bridge and the approval page reach it.
   store:
-    image: postgres:17-alpine
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     environment:
       POSTGRES_DB: bridge
       POSTGRES_PASSWORD: ${STORE_ADMIN_PASSWORD:?copy .env.example to .env}
@@ -86,6 +86,9 @@ services:
       ERP_CHANGE_URL: http://faults:9002/ws
       ERP_USER: BRIDGE
       ERP_PASSWORD: ${ERP_BRIDGE_PASSWORD:?copy .env.example to .env}
+      # Web pages that may call the bridge: the Inspector's. Other requests with an
+      # Origin header are refused.
+      ALLOWED_ORIGINS: http://127.0.0.1:${INSPECTOR_PORT:-6274},http://localhost:${INSPECTOR_PORT:-6274}
       DATABASE_URL: postgresql://bridge_app:${BRIDGE_DB_PASSWORD:?copy .env.example to .env}@store:5432/bridge
     ports:
       - "127.0.0.1:${BRIDGE_PORT:-8080}:8080"
@@ -129,6 +132,35 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+
+  # A ready-made client to call the tools by hand. It keeps its own API token on, and has
+  # a health check of its own in the image.
+  inspector:
+    image: ghcr.io/modelcontextprotocol/inspector:2.20.0@sha256:3f0059ccf9504abe8341e39576812e3886cd40b581509fbf9b907a6f3e3616ac
+    environment:
+      # The same port inside and out, so that the origin it accepts is the one you browse.
+      CLIENT_PORT: ${INSPECTOR_PORT:-6274}
+    ports:
+      - "127.0.0.1:${INSPECTOR_PORT:-6274}:${INSPECTOR_PORT:-6274}"
+    depends_on:
+      bridge:
+        condition: service_healthy
+    networks: [agents]
+
+  # The three demo moments: docker compose run --rm demo normal|lost-reply|conflict
+  # It plays the agent, the person (--auto-approve), the ERP's other user and the network
+  # fault, so it is on every network but the store's two.
+  demo:
+    build: ./demo
+    profiles: [demo]
+    environment:
+      AGENT_TOKENS: ${AGENT_TOKENS:?copy .env.example to .env}
+      APPROVAL_USER: ${APPROVAL_USER:?copy .env.example to .env}
+      APPROVAL_PASSWORD: ${APPROVAL_PASSWORD:?copy .env.example to .env}
+      # Only to print the page's address.
+      APPROVAL_PORT: ${APPROVAL_PORT:-8090}
+      ERP_MUELLER_PASSWORD: ${ERP_MUELLER_PASSWORD:?copy .env.example to .env}
+    networks: [agents, approval_front, erp_front, erp_back]
 
 networks:
   agents:

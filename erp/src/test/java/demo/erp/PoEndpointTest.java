@@ -73,7 +73,9 @@ class PoEndpointTest {
 
     @Container
     @ServiceConnection
-    static final OracleContainer ORACLE = new OracleContainer("gvenzl/oracle-free:slim")
+    static final OracleContainer ORACLE = new OracleContainer(
+            // 23.26.4-slim, as in compose.yaml. Testcontainers takes a tag or a digest, not both.
+            "gvenzl/oracle-free@sha256:48a3d9db7fa7c2a2fdbdf5fff7502c93e807349a2d625718fe61668cc3daa844")
             .withUsername("erp")
             .withPassword("erp-test-password")
             .withCopyFileToContainer(
