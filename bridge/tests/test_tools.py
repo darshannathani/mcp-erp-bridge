@@ -543,15 +543,21 @@ def test_a_reply_about_another_order_is_not_used(db, bridge):
 
 
 def test_a_stored_proposal_is_reported_even_if_its_audit_row_fails(db, bridge, caplog):
-    query(db["postgres"], "REVOKE INSERT (result) ON audit_log FROM bridge_app")
-    query(db["postgres"], "REVOKE INSERT (actor_kind, actor, action, change_id, request) ON audit_log FROM bridge_app")
+    # Only the tool call's row: a state change can't be stored without its own.
+    query(
+        db["postgres"],
+        "CREATE FUNCTION refuse_row() RETURNS trigger LANGUAGE plpgsql"
+        " AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$",
+    )
+    query(
+        db["postgres"],
+        "CREATE TRIGGER refuse_tool_row BEFORE INSERT ON audit_log FOR EACH ROW"
+        " WHEN (NEW.action = 'propose_quantity_change') EXECUTE FUNCTION refuse_row()",
+    )
     try:
         result = bridge.call("propose_quantity_change", quantity())
     finally:
-        query(
-            db["postgres"],
-            "GRANT INSERT (actor_kind, actor, action, change_id, request, result) ON audit_log TO bridge_app",
-        )
+        query(db["postgres"], "DROP FUNCTION refuse_row() CASCADE")
 
     assert result["state"] == "pending"
     assert stored(db) == 1
