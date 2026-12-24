@@ -64,15 +64,15 @@ The Inspector keeps the server only until its container is recreated.
 
 **Approval happens outside the agent.** The approval page is a separate service with its own login. It holds no agent token and no ERP password. The bridge holds no approval login, and its database user cannot approve: the database itself refuses. The two services share no Docker network. Docker may still let either one reach the other's published port, as any program on your machine can, so the boundary between them is these credentials. All of this holds only if the agent cannot read `.env` or the approval password (see [Known limits](#known-limits)).
 
-**The person sees what will be written.** The page shows the value now and the value after. Exactly that value is sent.
+**The person sees what will be written.** The page shows the value at the preview, which can be up to 30 minutes old, and the value after. Exactly that new value is sent.
 
 **Check before resend.** The ERP does not reject a repeated reference, so a plain retry writes twice. Every write carries the change ID. When the bridge gets no usable reply, it opens a new session, locks the order and looks for that ID in the ERP's change history. If it is there, the change is saved. Only if it is not there, the bridge sends once more, after checking the order and the rules again. It never resends without a completed check. If the second send does not get through either, or the bridge cannot find out within 10 minutes, the change ends as `needs_attention`. A restart during a save leads to the same check.
 
-**Conflict detection.** Each order has a change counter. Under the order's lock, the bridge compares it with the counter in the preview. If someone else changed the order, nothing is written.
+**Conflict detection.** Each order has a change counter. Under the order's lock, the bridge compares it with the counter in the preview. If the order changed after the preview, nothing is written. The counter belongs to the order, not to the line, and the bridge's own saves raise it too: of two proposals made on one order, the second one saved ends in `conflict`, even if it is for another line.
 
 **Rules, checked twice.** The order must not be closed (open or partly received), the line not fully received, and a reason given. A new date must be today or later and at most 365 days ahead. A new quantity must be within 50% of the current one and not below what was received. The limits are in [`limits.toml`](bridge/src/bridge/limits.toml). They are checked when proposed and again before saving.
 
-**Audit log.** Tool calls, ERP calls, decisions and the worker's steps are logged in PostgreSQL, with passwords and session IDs removed. Neither service can change or delete a row. Calls the protocol layer refuses are not logged (see [Known limits](#known-limits)).
+**Audit log.** Tool calls, ERP calls, decisions and the worker's steps are logged in PostgreSQL, with passwords and session IDs removed. Neither service can change or delete a row. A decision, and each later change of a proposal's state, is written together with its row. The rows of tool calls and ERP calls are written separately and can be missing, and calls the protocol layer refuses are not logged at all (see [Known limits](#known-limits)).
 
 ## Architecture
 
@@ -132,6 +132,8 @@ The stand-in imitates how an old ERP feels: SOAP 1.1 with a WSDL, SAP-style fiel
 - Changes are saved one at a time. An order locked by someone else can hold up other saves for up to a minute; then that change fails and nothing is written.
 - `needs_attention` means a person must check the ERP. Nothing sends an alert. The approval page shows it in its list of recent changes, which holds only the 20 newest, so it drops off the page after 20 newer ones.
 - Calls the protocol layer refuses (bad token, unknown tool, arguments that do not fit the schema, rate limit of 60 tool calls a minute per agent) are not in the audit log.
+- The audit log can miss a row. If the database fails or is too slow at that moment, or the bridge is stopped or killed, an ERP call can be made without a row for it. A stored proposal can also lack the row of the tool call that made it.
+- "Today" in the date rule is the date in UTC. East of UTC, yesterday's date is still accepted in the first hours of the day. West of UTC, today's date is refused in the last hours.
 - While changes are waiting, the approval page does not refresh by itself. It has a link for that.
 - Only delivery dates and quantities of existing lines can be changed. Nothing is created or deleted.
 
@@ -158,6 +160,8 @@ docker compose down -v
 ```
 
 After each of them, the ERP's change history is checked: an approved change appears at most once, an unapproved one never.
+
+The Python packages in the images are pinned in the `constraints.txt` of `bridge`, `approval` and `demo`. The first lines of each say how to refresh it.
 
 ## License
 
