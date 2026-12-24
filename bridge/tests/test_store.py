@@ -113,7 +113,7 @@ def test_an_unfinished_change_blocks_its_line(db, store, state):
     assert busy.value.change_id == change.id
 
 
-def test_an_expired_pending_change_no_longer_blocks_its_line(store):
+def test_an_expired_pending_change_no_longer_blocks_its_line(db, store):
     old = create(store, lifetime=timedelta(0))
 
     new = create(store)
@@ -122,6 +122,9 @@ def test_an_expired_pending_change_no_longer_blocks_its_line(store):
     old = run(store.get_change(old.id))
     assert old.state == "expired"
     assert old.finished_at is not None
+    [(kind, actor, action, change_id, request, result)] = audit_rows(db)
+    assert (kind, actor, action, change_id) == ("worker", "bridge", "change_state", old.id)
+    assert (request, result["state"]) == ({"from": "pending"}, "expired")
 
 
 def test_expire_old(store):

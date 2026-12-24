@@ -141,7 +141,8 @@ class Store:
                 connection.transaction(),
             ):
                 await connection.execute(
-                    f"{_EXPIRE} AND order_number = %s AND line = %s", (order_number, line)
+                    _audited(f"{_EXPIRE} AND order_number = %s AND line = %s"),
+                    (order_number, line, "pending"),
                 )
                 cursor = connection.cursor(row_factory=class_row(Change))
                 await cursor.execute(
