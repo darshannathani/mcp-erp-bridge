@@ -18,9 +18,11 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.locks.ReentrantLock;
 import javax.sql.DataSource;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.TransformerException;
@@ -41,6 +43,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.ws.test.server.MockWebServiceClient;
 import org.springframework.ws.test.server.RequestCreators;
 import org.springframework.ws.test.server.ResponseMatchers;
@@ -227,6 +230,38 @@ class PoEndpointTest {
         assertThat(change.get(30, TimeUnit.SECONDS).error()).isEqualTo("S ZM 000");
         assertThat(logoff.get(30, TimeUnit.SECONDS).error()).isEqualTo("S ZM 000");
         assertThat(history(logon("BRIDGE"), OPEN).count("ITEM")).isEqualTo(1);
+    }
+
+    @Test
+    void requestQueuedBehindLogoffIsRefused() throws Exception {
+        String a = logon("BRIDGE");
+        lock(a, OPEN);
+        ReentrantLock mutex = mutexOf(a);
+        CompletableFuture<Reply> change;
+        CompletableFuture<Reply> logoff;
+        CompletableFuture<Reply> queued;
+
+        try (Connection blocker = dataSource.getConnection()) {
+            blocker.setAutoCommit(false);
+            try (var statement = blocker.createStatement()) {
+                statement.execute("SELECT * FROM EKKO WHERE EBELN = '" + OPEN + "' FOR UPDATE");
+            }
+            change = async("Z_PO_CHANGE",
+                    "SESSION_ID", a, "EBELN", OPEN, "EBELP", "10", "MENGE", "110", "XREF", "slow");
+            awaitBlockedDatabaseSession();
+            // Both find the session still there and wait for it, the logoff first.
+            logoff = async("Z_LOGOFF", "SESSION_ID", a);
+            awaitQueued(mutex, 1);
+            queued = async("Z_PO_LOCK", "SESSION_ID", a, "EBELN", OPEN);
+            awaitQueued(mutex, 2);
+            blocker.rollback();
+        }
+
+        assertThat(change.get(30, TimeUnit.SECONDS).error()).isEqualTo("S ZM 000");
+        assertThat(logoff.get(30, TimeUnit.SECONDS).error()).isEqualTo("S ZM 000");
+        assertThat(queued.get(30, TimeUnit.SECONDS).error()).isEqualTo("E ZM 002");
+        // The ended session took no lock, so another one can.
+        assertThat(lock(logon("MUELLER"), OPEN).error()).isEqualTo("S ZM 000");
     }
 
     @Test
@@ -557,13 +592,30 @@ class PoEndpointTest {
     }
 
     private CompletableFuture<Reply> async(String operation, String... fields) {
+        // A thread each: a request that waits must not keep the next one from starting.
         return CompletableFuture.supplyAsync(() -> {
             try {
                 return call(operation, fields);
             } catch (Exception e) {
                 throw new IllegalStateException(e);
             }
-        });
+        }, task -> new Thread(task).start());
+    }
+
+    /** The lock that makes a session run one request at a time. */
+    private ReentrantLock mutexOf(String sessionId) {
+        Map<?, ?> all = (Map<?, ?>) ReflectionTestUtils.getField(context.getBean(SessionRegistry.class), "sessions");
+        return (ReentrantLock) ReflectionTestUtils.getField(all.get(sessionId), "mutex");
+    }
+
+    private void awaitQueued(ReentrantLock mutex, int requests) throws Exception {
+        for (int attempt = 0; attempt < 100; attempt++) {
+            if (mutex.getQueueLength() == requests) {
+                return;
+            }
+            Thread.sleep(100);
+        }
+        throw new TimeoutException(requests + " requests did not queue for the session");
     }
 
     /** Waits until a request is stuck behind a row lock in the database. */
