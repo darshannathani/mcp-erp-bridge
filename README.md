@@ -62,7 +62,7 @@ The Inspector keeps the server only until its container is recreated.
 
 **There is no tool that approves.** An agent has five tools: two read, two propose, one asks for a status. A proposal writes nothing to the ERP. It waits 30 minutes for a person and then expires.
 
-**Approval happens outside the agent.** The approval page is a separate service with its own login. It holds no agent token and no ERP password. The bridge holds no approval login, and its database user cannot approve: the database itself refuses. The two services share no Docker network. Docker may still let either one reach the other's published port, as any program on your machine can, so the boundary between them is these credentials.
+**Approval happens outside the agent.** The approval page is a separate service with its own login. It holds no agent token and no ERP password. The bridge holds no approval login, and its database user cannot approve: the database itself refuses. The two services share no Docker network. Docker may still let either one reach the other's published port, as any program on your machine can, so the boundary between them is these credentials. All of this holds only if the agent cannot read `.env` or the approval password (see [Known limits](#known-limits)).
 
 **The person sees what will be written.** The page shows the value now and the value after. Exactly that value is sent.
 
@@ -70,7 +70,7 @@ The Inspector keeps the server only until its container is recreated.
 
 **Conflict detection.** Each order has a change counter. Under the order's lock, the bridge compares it with the counter in the preview. If someone else changed the order, nothing is written.
 
-**Rules, checked twice.** The order must be open, the line not fully received, and a reason given. A new date must be today or later and at most 365 days ahead. A new quantity must be within 50% of the current one and not below what was received. The limits are in [`limits.toml`](bridge/src/bridge/limits.toml). They are checked when proposed and again before saving.
+**Rules, checked twice.** The order must not be closed (open or partly received), the line not fully received, and a reason given. A new date must be today or later and at most 365 days ahead. A new quantity must be within 50% of the current one and not below what was received. The limits are in [`limits.toml`](bridge/src/bridge/limits.toml). They are checked when proposed and again before saving.
 
 **Audit log.** Tool calls, ERP calls, decisions and the worker's steps are logged in PostgreSQL, with passwords and session IDs removed. Neither service can change or delete a row. Calls the protocol layer refuses are not logged (see [Known limits](#known-limits)).
 
@@ -122,6 +122,7 @@ The stand-in imitates how an old ERP feels: SOAP 1.1 with a WSDL, SAP-style fiel
 - Only MCP protocol `2026-07-28`. Clients that speak only an older version are refused.
 - It has been tried with the MCP Inspector and the official Python SDK only, not yet with an everyday MCP client such as a chat or coding assistant.
 - One approver login. There is no user management and no second approver.
+- Approval is separate from the agent only if the agent cannot read `.env` or the approval password. An agent with shell or file access on the same machine can read it (copied from `.env.example`, it is also public), log in to the approval page and approve its own proposal.
 - The passwords and tokens in `.env.example` are demo values. Do not use them anywhere else.
 - Plain HTTP, published on 127.0.0.1 only. Do not expose these ports.
 - The images are pinned by multi-platform digest, each for both `linux/amd64` and `linux/arm64`. Everything here was run on `amd64` only.
@@ -129,7 +130,7 @@ The stand-in imitates how an old ERP feels: SOAP 1.1 with a WSDL, SAP-style fiel
 - The `erp` and `bridge` services run as single instances. A second bridge would be a second save worker.
 - After the bridge is killed during a save, the change may take about 5 minutes to settle: the ERP keeps the dead session's lock until it expires.
 - Changes are saved one at a time. An order locked by someone else can hold up other saves for up to a minute; then that change fails and nothing is written.
-- `needs_attention` means a person must check the ERP. Nothing sends an alert: the approval page shows it among the recent changes.
+- `needs_attention` means a person must check the ERP. Nothing sends an alert. The approval page shows it in its list of recent changes, which holds only the 20 newest, so it drops off the page after 20 newer ones.
 - Calls the protocol layer refuses (bad token, unknown tool, arguments that do not fit the schema, rate limit of 60 tool calls a minute per agent) are not in the audit log.
 - While changes are waiting, the approval page does not refresh by itself. It has a link for that.
 - Only delivery dates and quantities of existing lines can be changed. Nothing is created or deleted.
@@ -145,10 +146,10 @@ pip install -e "bridge[test]" -e "approval[test]" ./tests
 
 pytest bridge/tests           # about 3 minutes
 pytest approval/tests         # about 20 seconds
-mvn -f erp/pom.xml test       # about 30 seconds
+mvn -f erp/pom.xml test       # about 35 seconds, once Maven has the dependencies
 ```
 
-The whole-system tests run against the stack, with extra ports from `compose.test.yaml`:
+The whole-system tests run against the stack. They need the `.env` from the quick start, and `compose.test.yaml` also publishes ports 8082 (the ERP) and 8474 (the fault proxy) on 127.0.0.1, so those must be free too:
 
 ```
 docker compose -f compose.yaml -f compose.test.yaml up -d --build --wait

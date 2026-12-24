@@ -410,15 +410,22 @@ class Demo:
             fault.add()
             say("The ERP will get the write. Its answer will never arrive.")
             self.decide(proposal)
-            step("The ERP saves, but the bridge hears nothing")
             order = proposal["order_number"]
 
             def written(status: dict) -> bool:
+                nonlocal rows
                 with self.erp() as erp:
                     rows = erp.history(order, proposal["change_id"])
                 return bool(rows) or status["state"] in FINAL_STATES
 
+            rows = []
             status = self.wait(proposal, written, SAVE_WAIT_SECONDS, "The ERP got no write.", 1)
+            if not rows:
+                raise Unexpected(
+                    f"The ERP got no write: the change is {status['state']}. "
+                    f"{status['detail'] or ''}"
+                )
+            step("The ERP saves, but the bridge hears nothing")
             say("The ERP has the change already.")
             say(f"The bridge still says: {status['state']}")
             say("A simple retry would now write it a second time.")
