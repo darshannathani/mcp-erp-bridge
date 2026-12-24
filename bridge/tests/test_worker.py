@@ -67,6 +67,8 @@ class FakeErp:
         self.sessions = []
         self.calls = []  # (session number, operation, order)
         self.sent = []  # (change ID, session number)
+        # IDs a look-up has shown to be absent, and that were not sent again since.
+        self.absent = set()
 
     @property
     def changes_sent(self):
@@ -143,11 +145,14 @@ class FakeSession:
 
     async def history(self, order):
         self.erp.step(self, "history", order)
+        ids = query(self.erp.admin_url, "SELECT id::text FROM changes WHERE order_number = %s", order)
+        self.erp.absent |= {id for (id,) in ids} - {each.reference for each in self.erp.entries}
         return list(self.erp.entries)
 
     async def change(self, order, line, reference, *, delivery_date=None, quantity=None):
         self.check_all_was_done_first(order, reference)
         self.erp.sent.append((reference, self.number))
+        self.erp.absent.discard(reference)
         self.erp.step(self, "change", order)
         reply = self.erp.replies.pop(0) if self.erp.replies else "ok"
         if isinstance(reply, BaseException):
@@ -200,6 +205,7 @@ class World:
         self.start()
 
     def start(self, store=None):
+        self.erp.absent.clear()  # what the worker before this one had seen is lost
         self.worker = Worker(store or self.store, self.erp, LIMITS, self.clock, self.clock.sleep)
 
     async def approved(self, **fields):
@@ -230,7 +236,10 @@ class World:
         written = self.erp.written(final)
         assert written <= 1
         assert [sent for sent, _ in self.erp.sent].count(str(final.id)) <= 2
-        assert ERP_TEXT not in (final.detail or "")
+        detail = final.detail or ""
+        assert ERP_TEXT not in detail
+        # The bridge can't know either of these.
+        assert "did not arrive" not in detail and "someone else" not in detail
         if final.state == "saved":
             assert written == 1
         elif final.state in ("conflict", "failed"):
@@ -238,7 +247,10 @@ class World:
             assert "othing was written" in final.detail
         else:
             assert final.state == "needs_attention"
-            assert "othing was written" not in final.detail or written == 0
+            # It says that nothing was written exactly if it has seen that.
+            known = str(final.id) in self.erp.absent
+            assert ("othing was written" in detail) == known
+            assert ("may or may not" in detail) != known
 
 
 @pytest.fixture
@@ -310,9 +322,32 @@ def test_an_order_locked_for_a_minute(world):
     final = scenario(world, lambda world: world.erp.lock_by_someone_else())
 
     assert (final.state, world.erp.changes_sent) == ("failed", 0)
-    assert "locked" in final.detail
+    assert "locked by another session" in final.detail
     assert world.clock.now - started == timedelta(seconds=60)
     assert len(world.erp.sessions) == 1
+
+
+def test_an_order_locked_by_the_bridges_own_lost_session(world, monkeypatch):
+    logoff = FakeSession.logoff
+
+    async def first_one_fails(self):
+        if self.number == 0:
+            raise ErpUnavailable("Z_LOGOFF: no reply within 30 s")
+        await logoff(self)
+
+    monkeypatch.setattr(FakeSession, "logoff", first_one_fails)
+
+    async def play():
+        world.erp.replies.append("applied")
+        lost = await world.approved()
+        await world.worker.run_once()
+        assert (await world.store.get_change(lost.id)).state == "checking"
+        return await world.settle(await world.approved(line=20))
+
+    final = run(play())
+
+    assert final.state == "failed"
+    assert "locked by another session" in final.detail
 
 
 def test_an_order_locked_for_ten_seconds(world):
@@ -384,6 +419,60 @@ def test_a_lost_reply_and_then_no_erp(world):
     assert timedelta(minutes=10) <= world.clock.now - started < timedelta(minutes=11)
     # Spaced, not one after the other.
     assert len([c for c in world.erp.calls if c[1] == "logon"]) <= 42
+
+
+def after_ten_minutes(world, prepare):
+    """The outcome for a change that got lost, with an ERP that then fails as prepared."""
+
+    def lose(world):
+        world.erp.replies.append("lost")
+        prepare(world)
+
+    final = scenario(world, lose)
+    assert (final.state, world.erp.written(final)) == ("needs_attention", 0)
+    return final.detail
+
+
+def fail_read_after(world, sends):
+    def fail():
+        if world.erp.changes_sent >= sends:
+            raise ErpUnavailable("Z_PO_READ: no reply within 10 s")
+
+    world.erp.before["read"] = fail
+
+
+def test_an_empty_history_is_remembered_when_the_order_can_not_be_read(world):
+    detail = after_ten_minutes(world, lambda world: fail_read_after(world, 1))
+
+    assert world.erp.changes_sent == 1
+    assert "Nothing was written" in detail
+
+
+def test_an_empty_history_is_still_known_when_the_erp_goes_down_later(world):
+    down_from = world.clock.now + timedelta(minutes=5)
+
+    def prepare(world):
+        fail_read_after(world, 1)
+        world.erp.before["logon"] = lambda: setattr(
+            world.erp, "down", world.clock.now >= down_from
+        )
+
+    assert "Nothing was written" in after_ten_minutes(world, prepare)
+
+
+def test_an_empty_history_says_nothing_about_a_later_send(world):
+    def prepare(world):
+        world.erp.replies.append("lost")
+
+        def down_after_resend():
+            world.erp.down = world.erp.changes_sent == 2
+
+        world.erp.before["logon"] = down_after_resend
+
+    detail = after_ten_minutes(world, prepare)
+
+    assert world.erp.changes_sent == 2
+    assert "may or may not" in detail
 
 
 def test_a_lost_reply_and_the_erp_back_after_some_minutes(world):
@@ -539,6 +628,7 @@ class ShakyStore:
         self._countdown = nth
         self._way = way
         self._late = []
+        self.held = None  # with "held", the write that arrives when the test calls this
 
     def __getattr__(self, name):
         method = getattr(self._store, name)
@@ -558,6 +648,8 @@ class ShakyStore:
                 raise Killed
             if self._way == "late":
                 self._late.append(lambda: method(*args, **kwargs))
+            elif self._way == "held":
+                self.held = lambda: method(*args, **kwargs)
             else:
                 await method(*args, **kwargs)
             if self._way == "killed after":
@@ -596,6 +688,78 @@ def test_one_store_write_goes_wrong(world, replies, nth, way):
     elif replies == "lost":
         # At worst the raised count was stored, the resend was not made, and that is known.
         assert final.state == "saved" or "othing was written" in final.detail
+
+
+@pytest.mark.parametrize("way", ["not written", "killed before"])
+def test_a_confirmation_that_arrived_but_was_not_stored(world, way):
+    """The third write is the move to saved."""
+    world.start(ShakyStore(world.store, 3, way))
+
+    async def play():
+        change = await world.approved()
+        try:
+            return await world.settle(change)
+        except Killed:
+            world.start()
+            return await world.settle(change)
+
+    final = run(play())
+
+    assert (final.state, world.erp.changes_sent) == ("saved", 1)
+    assert "no record of the ERP's confirmation" in final.detail
+
+
+def deliver_while_sending(world, monkeypatch, store):
+    """Let the held write reach the store between a request and what the worker makes of it.
+
+    Returns the list that gets the state of the change right after that.
+    """
+    states = []
+    send = FakeSession.change
+
+    async def change(self, order, line, reference, **values):
+        try:
+            await send(self, order, line, reference, **values)
+        finally:
+            if store.held:
+                held, store.held = store.held, None
+                await held()
+                states.append((await world.store.get_change(uuid.UUID(reference))).state)
+
+    monkeypatch.setattr(FakeSession, "change", change)
+    return states
+
+
+def test_a_late_move_to_failed_arrives_during_the_resend(world, monkeypatch):
+    # The first attempt can't read the order, and its move to failed, the third write, hangs.
+    store = ShakyStore(world.store, 3, "held")
+    world.start(store)
+    failures = [ErpUnavailable("Z_PO_READ: ConnectError")]
+
+    def fail_once():
+        if failures:
+            raise failures.pop()
+
+    world.erp.before["read"] = fail_once
+    states = deliver_while_sending(world, monkeypatch, store)
+
+    final = scenario(world)
+
+    assert states == ["saving"]
+    assert (final.state, final.resend_count, world.erp.changes_sent) == ("saved", 1, 1)
+
+
+@pytest.mark.parametrize(("reply", "sends"), [("ok", 1), ("applied", 1), ("lost", 2)])
+def test_a_late_recovery_arrives_during_a_save(world, monkeypatch, reply, sends):
+    store = ShakyStore(world.store, 1, "held")
+    world.start(store)
+    world.erp.replies.append(reply)
+    states = deliver_while_sending(world, monkeypatch, store)
+
+    final = scenario(world)
+
+    assert states == ["checking"]
+    assert (final.state, world.erp.changes_sent) == ("saved", sends)
 
 
 @pytest.mark.parametrize("after", [False, True])

@@ -72,9 +72,12 @@ class Worker:
         self._sleep = sleep
         self._stopping = asyncio.Event()
         self._next_expiry = clock()
-        # Only to be quicker. Losing these two in a restart does no harm.
+        # Losing these in a restart does no harm: checks take longer, or say less.
         self._next_check: dict[uuid.UUID, datetime] = {}
         self._old_sessions: dict[uuid.UUID, ErpSession] = {}
+        # Changes a look-up under the lock did not find. That proves that nothing sent before
+        # it was or will be written, and says nothing about a later send, which removes the ID.
+        self._known_absent: set[uuid.UUID] = set()
 
     async def start_up(self) -> None:
         """Take over what an earlier process left unfinished."""
@@ -127,6 +130,7 @@ class Worker:
         ids = {change.id for change in checking}
         self._next_check = {id: due for id, due in self._next_check.items() if id in ids}
         self._old_sessions = {id: old for id, old in self._old_sessions.items() if id in ids}
+        self._known_absent &= ids
         now = self._clock()
         return next((c for c in checking if self._next_check.get(c.id, now) <= now), None)
 
@@ -188,15 +192,16 @@ class Worker:
         if any(entry.reference == str(change.id) for entry in entries):
             return _Outcome(
                 "saved",
-                "The ERP's confirmation did not arrive, but its change history shows that the "
-                "change was written once.",
+                "The bridge had no record of the ERP's confirmation, but the ERP's change history "
+                "shows that the change was written.",
             )
+        self._known_absent.add(change.id)
         if change.resend_count >= self._limits.max_resends:
             # The count was raised after an earlier look that found nothing either.
             return _Outcome(
                 "needs_attention",
                 "The bridge could not get the change through. It has checked the ERP's change "
-                f"history twice, and the change is not there. {_NOT_WRITTEN}",
+                f"history more than once, and the change is not there. {_NOT_WRITTEN}",
             )
         return None
 
@@ -212,6 +217,7 @@ class Worker:
             return _Outcome("failed", f"{broken.message} {_NOT_WRITTEN}")
         if change.state == "checking":
             attempt.change = await self._start_resend(change)
+        self._known_absent.discard(change.id)
         attempt.sent = True
         try:
             await session.change(change.order_number, change.line, str(change.id), **value)
@@ -252,22 +258,28 @@ class Worker:
             log.warning("The outcome of change %s is unknown", change.id)
             # Its logoff may have failed. Then trying again beats waiting for its lock to lapse.
             self._old_sessions[change.id] = attempt.session
-            return _Outcome("checking", "The ERP did not confirm the change.")
+            return _Outcome("checking", "The bridge has no usable confirmation from the ERP.")
         if change.state == "saving":
             match exception:
                 case ErpLocked():
                     seconds = self._limits.lock_retry_total_seconds
-                    reason = f"The order stayed locked by someone else for {seconds} seconds."
+                    reason = f"The order stayed locked by another session for {seconds} seconds."
                 case ErpRefused():
                     reason = f"The ERP refused the request (error ZM {exception.code})."
                 case ErpUnavailable():
-                    reason = "The ERP did not answer before the change was sent."
+                    reason = "The ERP gave no usable answer, so the change was not sent."
                 case _:
-                    reason = "The bridge had an internal error before the change was sent."
+                    reason = "The bridge had an internal error, so the change was not sent."
             return _Outcome("failed", f"{reason} {_NOT_WRITTEN}")
         window = timedelta(minutes=self._limits.checking_window_minutes)
         if self._clock() - change.checking_since < window:
             return None
+        if change.id in self._known_absent:
+            return _Outcome(
+                "needs_attention",
+                "The bridge could not get the change through. It has checked the ERP's change "
+                f"history, and the change is not there. {_NOT_WRITTEN}",
+            )
         return _Outcome(
             "needs_attention",
             "The bridge could not find out whether the ERP saved the change. It may or may not "
