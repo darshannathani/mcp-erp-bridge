@@ -9,7 +9,7 @@ import json
 import subprocess
 
 import pytest
-from conftest import ENV, OTHER_AGENT_TOKEN, compose, stored_state
+from conftest import ENV, OTHER_AGENT_TOKEN, Secret, compose, stored_state
 
 # Prints "open", or the kind of error. A failing docker exec prints neither.
 PROBE = """
@@ -137,7 +137,7 @@ def test_neither_holds_the_others_credentials(without_test_ports):
     } | {"the second agent's token": OTHER_AGENT_TOKEN}
     for entry in ENV["AGENT_TOKENS"].split(","):
         agent, _, token = entry.partition(":")
-        agents_and_erp[f"the token of {agent}"] = token
+        agents_and_erp[f"the token of {agent}"] = Secret(token)
     approvals = {
         name: ENV[name]
         for name in (
@@ -154,12 +154,16 @@ def test_neither_holds_the_others_credentials(without_test_ports):
         values = [entry.partition("=")[2] for entry in inspect(service, ".Config.Env")]
         return [name for name, secret in secrets.items() if any(secret in v for v in values)]
 
-    # The search finds what is there.
-    assert "APPROVAL_PASSWORD" in held("approval", approvals)
-    assert "BRIDGE_DB_PASSWORD" in held("bridge", agents_and_erp)
+    # Names only from here on. First: the search finds what is there.
+    approvals_own = held("approval", approvals)
+    bridges_own = held("bridge", agents_and_erp)
+    assert "APPROVAL_PASSWORD" in approvals_own
+    assert "BRIDGE_DB_PASSWORD" in bridges_own
 
-    assert held("approval", agents_and_erp) == []
-    assert held("bridge", approvals) == []
+    leaked_to_approval = held("approval", agents_and_erp)
+    leaked_to_bridge = held("bridge", approvals)
+    assert leaked_to_approval == []
+    assert leaked_to_bridge == []
 
 
 def test_the_bridge_refuses_approval_without_a_token(without_test_ports):
@@ -211,7 +215,7 @@ def test_a_decision_from_the_bridge_without_a_login_changes_nothing(
     assert stored_state(change_id) == "pending"
 
 
-# Tries both ways to approve with the credentials the bridge has.
+# Tries the three ways to an approved change with the credentials the bridge has.
 APPROVE = """
 import os, sys
 import psycopg
@@ -222,6 +226,12 @@ with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as connection:
     for statement in (
         "SELECT decide_change(%s, 'approved', 'the bridge')",
         "UPDATE changes SET state = 'approved' WHERE id = %s",
+        # A new row, on another line, that claims to be approved already.
+        "INSERT INTO changes (order_number, line, kind, before, after, change_counter,"
+        " reason, agent, expires_at, description, supplier_name, unit, state, decided_by,"
+        " decided_at) SELECT order_number, 99999, kind, before, after, change_counter,"
+        " reason, agent, expires_at, description, supplier_name, unit, 'approved',"
+        " 'the bridge', now() FROM changes WHERE id = %s",
     ):
         try:
             connection.execute(statement, (change,))
@@ -240,5 +250,6 @@ def test_the_bridges_database_role_cannot_approve(
         "pending",  # the credentials work and see the change
         "42501 permission denied for function decide_change",
         "42501 Only decide_change approves or rejects",
+        "23514 A change starts pending and undecided",
     ]
     assert stored_state(change_id) == "pending"

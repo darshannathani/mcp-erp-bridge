@@ -19,4 +19,6 @@ dependencies = [
 py-modules = []
 
 [tool.pytest.ini_options]
+# Long tracebacks show function arguments.
+addopts = "--tb=short"
 markers = ["slow: waits for the ERP to give up a lost session, about 5 minutes"]

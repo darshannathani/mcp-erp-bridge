@@ -26,19 +26,40 @@ from mcp import Client
 from mcp.client.oauth import BearerAuth
 
 ROOT = Path(__file__).resolve().parents[1]
-ENV = dict(
-    line.split("=", 1)
-    for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines()
-    if "=" in line and not line.startswith("#")
-)
+
+
+class Secret(str):
+    """A str that tracebacks and assertion messages don't show."""
+
+    def __repr__(self) -> str:
+        return "<secret>"
+
+
+@contextlib.contextmanager
+def secrets_withheld(what: str):
+    """Around a request that carries a secret: a traceback through the HTTP library shows it."""
+    try:
+        yield
+    except Exception as error:
+        raise AssertionError(f"{what} failed: {type(error).__name__}") from None
+
+
+ENV = {
+    name: Secret(value)
+    for name, value in (
+        line.split("=", 1)
+        for line in (ROOT / ".env").read_text(encoding="utf-8").splitlines()
+        if "=" in line and not line.startswith("#")
+    )
+}
 BRIDGE_URL = f"http://127.0.0.1:{ENV.get('BRIDGE_PORT', '8080')}"
 APPROVAL_URL = f"http://127.0.0.1:{ENV.get('APPROVAL_PORT', '8090')}"
 # Published by compose.test.yaml only.
 ERP_URL = "http://127.0.0.1:8082/ws"
 TOXIPROXY_URL = "http://127.0.0.1:8474"
-AGENT_TOKEN = ENV["AGENT_TOKENS"].split(",")[0].split(":", 1)[1]
+AGENT_TOKEN = Secret(ENV["AGENT_TOKENS"].split(",")[0].split(":", 1)[1])
 # The second agent is added by compose.test.yaml.
-OTHER_AGENT_TOKEN = "test-only-other-agent-token"
+OTHER_AGENT_TOKEN = Secret("test-only-other-agent-token")
 
 FINAL_STATES = {"saved", "rejected", "expired", "conflict", "failed", "needs_attention"}
 UNFINISHED_IN_WORKER = ("approved", "saving", "checking")
@@ -123,11 +144,12 @@ class ErpUser:
             fields = {"SESSION_ID": self._session, **fields}
         for name, value in fields.items():
             ET.SubElement(request, f"{{{_PO}}}{name}").text = value
-        response = self._http.post(
-            ERP_URL,
-            content=ET.tostring(envelope, encoding="utf-8"),
-            headers={"Content-Type": "text/xml; charset=utf-8", "SOAPAction": '""'},
-        )
+        with secrets_withheld(operation):
+            response = self._http.post(
+                ERP_URL,
+                content=ET.tostring(envelope, encoding="utf-8"),
+                headers={"Content-Type": "text/xml; charset=utf-8", "SOAPAction": '""'},
+            )
         assert response.status_code == 200, f"{operation}: HTTP {response.status_code}"
         reply = ET.fromstring(response.content).find(f"{{{_SOAP}}}Body")[0]
         outcome = _fields(reply.find(f"{{{_PO}}}RETURN"))
@@ -192,7 +214,9 @@ def check_every_write() -> None:
     """
     changes = all_changes()
     with erp_session() as erp:
-        rows = [row for order in erp.orders() for row in erp.history(order["EBELN"])]
+        orders = erp.orders()
+        assert orders, "no orders were found, so nothing would be checked"
+        rows = [row for order in orders for row in erp.history(order["EBELN"])]
 
     times = Counter(row["XREF"] for row in rows)
     assert not {ref: count for ref, count in times.items() if count > 1}, "written twice"
@@ -304,14 +328,13 @@ class Approver:
 
     def __init__(self):
         self._http = httpx.Client(base_url=APPROVAL_URL, timeout=30)
-        response = self._http.post(
-            "/login",
-            data={
-                "username": ENV["APPROVAL_USER"],
-                "password": ENV["APPROVAL_PASSWORD"],
-                "csrf": self._token(self._http.get("/login").text),
-            },
-        )
+        form = {
+            "username": ENV["APPROVAL_USER"],
+            "password": ENV["APPROVAL_PASSWORD"],
+            "csrf": self._token(self._http.get("/login").text),
+        }
+        with secrets_withheld("login"):
+            response = self._http.post("/login", data=form)
         assert response.status_code == 303, f"login: HTTP {response.status_code}"
         self._csrf = self._token(self.page())
 

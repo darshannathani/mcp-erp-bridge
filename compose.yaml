@@ -105,7 +105,9 @@ services:
       retries: 10
       start_period: 10s
 
-  # Where a person approves or rejects. It reaches the store and nothing else.
+  # Where a person approves or rejects. It shares no network with the bridge and can't reach
+  # the ERP directly. Docker may still let it and the bridge reach each other's published port,
+  # so between those two the boundary is credentials.
   approval:
     build: ./approval
     environment:
