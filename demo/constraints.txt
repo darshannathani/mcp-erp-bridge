@@ -1,0 +1,11 @@
+# The versions in the demo image that the tests and the demo passed with, transitive ones included.
+# To refresh: delete the lines below the comments, rebuild the image with --no-cache,
+# run the tests and the demo, then copy the output of this, without pip:
+#   docker compose run --rm --no-deps --entrypoint pip demo list --format=freeze
+anyio==4.16.0
+certifi==2026.11.20
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+idna==3.22
+typing_extensions==4.16.0
