@@ -1,0 +1,44 @@
+name: mcp-erp-bridge
+
+services:
+  erp-db:
+    image: gvenzl/oracle-free:slim
+    environment:
+      ORACLE_PASSWORD: ${ORACLE_PASSWORD:?copy .env.example to .env}
+      APP_USER: ERP
+      APP_USER_PASSWORD: ${ERP_DB_PASSWORD:?copy .env.example to .env}
+    volumes:
+      - erp-db-data:/opt/oracle/oradata
+      # Run once, when the database is first created.
+      - ./erp/db:/container-entrypoint-initdb.d:ro
+    networks: [erp_back]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 60s
+
+  # Stand-in for an old ERP system with a SOAP API.
+  erp:
+    build: ./erp
+    environment:
+      ERP_DB_PASSWORD: ${ERP_DB_PASSWORD:?copy .env.example to .env}
+      ERP_BRIDGE_PASSWORD: ${ERP_BRIDGE_PASSWORD:?copy .env.example to .env}
+      ERP_MUELLER_PASSWORD: ${ERP_MUELLER_PASSWORD:?copy .env.example to .env}
+    depends_on:
+      erp-db:
+        condition: service_healthy
+    networks: [erp_back]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/ws/po.wsdl"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+networks:
+  erp_back:
+
+volumes:
+  erp-db-data:

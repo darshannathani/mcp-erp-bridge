@@ -1,0 +1,5 @@
+# Extra ports for tests. Use together with compose.yaml.
+services:
+  erp:
+    ports:
+      - "127.0.0.1:8082:8080"

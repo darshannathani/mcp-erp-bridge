@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Contract of the stand-in ERP's SOAP API. The WSDL is generated from this file.
+     Business errors are answered with RETURN/TYPE = E and no further elements. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:tns="urn:demo-erp:po:v1"
+           targetNamespace="urn:demo-erp:po:v1"
+           elementFormDefault="qualified">
+  <xs:simpleType name="SessionId">
+    <xs:restriction base="xs:string">
+      <xs:maxLength value="40"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="OrderNumber">
+    <xs:restriction base="xs:string">
+      <xs:maxLength value="10"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="LineNumber">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="\d{1,5}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Date">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="\d{8}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Timestamp">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="\d{14}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Quantity">
+    <xs:restriction base="xs:decimal">
+      <xs:totalDigits value="13"/>
+      <xs:fractionDigits value="3"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="NewQuantity">
+    <xs:restriction base="xs:decimal">
+      <xs:minExclusive value="0"/>
+      <xs:totalDigits value="13"/>
+      <xs:fractionDigits value="3"/>
+      <xs:maxInclusive value="9999999999.999"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Status">
+    <xs:restriction base="xs:string">
+      <xs:enumeration value="O"/>
+      <xs:enumeration value="P"/>
+      <xs:enumeration value="C"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="RowLimit">
+    <xs:restriction base="xs:int">
+      <xs:minInclusive value="1"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Reference">
+    <xs:restriction base="xs:string">
+      <xs:minLength value="1"/>
+      <xs:maxLength value="36"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:complexType name="Return">
+    <xs:sequence>
+      <xs:element name="TYPE" type="xs:string"/>
+      <xs:element name="ID" type="xs:string"/>
+      <xs:element name="NUMBER" type="xs:string"/>
+      <xs:element name="MESSAGE" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="OrderSummary">
+    <xs:sequence>
+      <xs:element name="EBELN" type="tns:OrderNumber"/>
+      <xs:element name="LIFNR" type="xs:string"/>
+      <xs:element name="NAME1" type="xs:string"/>
+      <xs:element name="STATUS" type="tns:Status"/>
+      <xs:element name="EINDT" type="tns:Date"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="OrderHeader">
+    <xs:sequence>
+      <xs:element name="EBELN" type="tns:OrderNumber"/>
+      <xs:element name="LIFNR" type="xs:string"/>
+      <xs:element name="NAME1" type="xs:string"/>
+      <xs:element name="STATUS" type="tns:Status"/>
+      <xs:element name="CHGCNT" type="xs:int"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="OrderLine">
+    <xs:sequence>
+      <xs:element name="EBELP" type="tns:LineNumber"/>
+      <xs:element name="TXZ01" type="xs:string"/>
+      <xs:element name="MENGE" type="tns:Quantity"/>
+      <xs:element name="WEMNG" type="tns:Quantity"/>
+      <xs:element name="MEINS" type="xs:string"/>
+      <xs:element name="EINDT" type="tns:Date"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="HistoryItem">
+    <xs:sequence>
+      <xs:element name="EBELP" type="tns:LineNumber"/>
+      <xs:element name="FIELD" type="xs:string"/>
+      <xs:element name="OLDVAL" type="xs:string"/>
+      <xs:element name="NEWVAL" type="xs:string"/>
+      <xs:element name="UNAME" type="xs:string"/>
+      <xs:element name="XREF" type="tns:Reference"/>
+      <xs:element name="CHANGED_AT" type="tns:Timestamp"/>
+    </xs:sequence>
+  </xs:complexType>
+
+  <xs:element name="Z_LOGON">
+    <xs:complexType><xs:sequence>
+      <xs:element name="USER" type="xs:string"/>
+      <xs:element name="PASSWORD" type="xs:string"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_LOGONResponse">
+    <xs:complexType><xs:sequence>
+      <xs:element name="RETURN" type="tns:Return"/>
+      <xs:element name="SESSION_ID" type="tns:SessionId" minOccurs="0"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_LOGOFF">
+    <xs:complexType><xs:sequence>
+      <xs:element name="SESSION_ID" type="tns:SessionId"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_LOGOFFResponse">
+    <xs:complexType><xs:sequence>
+      <xs:element name="RETURN" type="tns:Return"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_LIST">
+    <xs:complexType><xs:sequence>
+      <xs:element name="SESSION_ID" type="tns:SessionId"/>
+      <xs:element name="LIFNR" type="xs:string" minOccurs="0"/>
+      <xs:element name="NAME1" type="xs:string" minOccurs="0"/>
+      <xs:element name="STATUS" type="tns:Status" minOccurs="0"/>
+      <xs:element name="EINDT_FROM" type="tns:Date" minOccurs="0"/>
+      <xs:element name="EINDT_TO" type="tns:Date" minOccurs="0"/>
+      <xs:element name="MAXROWS" type="tns:RowLimit" minOccurs="0"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_LISTResponse">
+    <xs:complexType><xs:sequence>
+      <xs:element name="RETURN" type="tns:Return"/>
+      <xs:element name="ITEM" type="tns:OrderSummary" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:element name="MORE" type="xs:string" minOccurs="0"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_READ">
+    <xs:complexType><xs:sequence>
+      <xs:element name="SESSION_ID" type="tns:SessionId"/>
+      <xs:element name="EBELN" type="tns:OrderNumber"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_READResponse">
+    <xs:complexType><xs:sequence>
+      <xs:element name="RETURN" type="tns:Return"/>
+      <xs:element name="HEADER" type="tns:OrderHeader" minOccurs="0"/>
+      <xs:element name="ITEM" type="tns:OrderLine" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_LOCK">
+    <xs:complexType><xs:sequence>
+      <xs:element name="SESSION_ID" type="tns:SessionId"/>
+      <xs:element name="EBELN" type="tns:OrderNumber"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_LOCKResponse">
+    <xs:complexType><xs:sequence>
+      <xs:element name="RETURN" type="tns:Return"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_UNLOCK">
+    <xs:complexType><xs:sequence>
+      <xs:element name="SESSION_ID" type="tns:SessionId"/>
+      <xs:element name="EBELN" type="tns:OrderNumber"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_UNLOCKResponse">
+    <xs:complexType><xs:sequence>
+      <xs:element name="RETURN" type="tns:Return"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_CHANGE">
+    <xs:complexType><xs:sequence>
+      <xs:element name="SESSION_ID" type="tns:SessionId"/>
+      <xs:element name="EBELN" type="tns:OrderNumber"/>
+      <xs:element name="EBELP" type="tns:LineNumber"/>
+      <xs:choice>
+        <xs:sequence>
+          <xs:element name="EINDT" type="tns:Date"/>
+          <xs:element name="MENGE" type="tns:NewQuantity" minOccurs="0"/>
+        </xs:sequence>
+        <xs:element name="MENGE" type="tns:NewQuantity"/>
+      </xs:choice>
+      <xs:element name="XREF" type="tns:Reference"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_CHANGEResponse">
+    <xs:complexType><xs:sequence>
+      <xs:element name="RETURN" type="tns:Return"/>
+      <xs:element name="CHGCNT" type="xs:int" minOccurs="0"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_HISTORY">
+    <xs:complexType><xs:sequence>
+      <xs:element name="SESSION_ID" type="tns:SessionId"/>
+      <xs:element name="EBELN" type="tns:OrderNumber"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+  <xs:element name="Z_PO_HISTORYResponse">
+    <xs:complexType><xs:sequence>
+      <xs:element name="RETURN" type="tns:Return"/>
+      <xs:element name="ITEM" type="tns:HistoryItem" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence></xs:complexType>
+  </xs:element>
+</xs:schema>
