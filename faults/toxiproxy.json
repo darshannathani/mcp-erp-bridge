@@ -1,0 +1,4 @@
+[
+  {"name": "erp_read", "listen": "0.0.0.0:9001", "upstream": "erp:8080", "enabled": true},
+  {"name": "erp_change", "listen": "0.0.0.0:9002", "upstream": "erp:8080", "enabled": true}
+]

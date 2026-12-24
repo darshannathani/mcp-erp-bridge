@@ -12,6 +12,8 @@ ENVIRONMENT = {
     "ALLOWED_ORIGINS": "http://localhost:6274",
     "ERP_READ_URL": "http://erp.test/read",
     "ERP_CHANGE_URL": "http://erp.test/change",
+    "ERP_USER": "BRIDGE",
+    "ERP_PASSWORD": "erp-secret",
 }
 
 
@@ -138,7 +140,10 @@ def test_settings():
     assert settings.erp_read_url == "http://erp.test/read"
     assert settings.erp_change_url == "http://erp.test/change"
     assert str(settings.timezone) == "UTC"
+    assert (settings.erp_user, settings.erp_password) == ("BRIDGE", "erp-secret")
     assert "test-token" not in repr(settings)
+    assert "erp-secret" not in repr(settings)
+    assert "BRIDGE" not in repr(settings)
     assert str(Settings.from_env(ENVIRONMENT | {"TIMEZONE": "Europe/Helsinki"}).timezone) == "Europe/Helsinki"
 
 
@@ -152,6 +157,7 @@ def test_limits():
         "reason_max_length": 200,
         "approval_expiry_minutes": 30,
         "erp_timeout_seconds": 10,
+        "erp_logoff_timeout_seconds": 30,
         "lock_retry_interval_seconds": 5,
         "lock_retry_total_seconds": 60,
         "checking_window_minutes": 10,

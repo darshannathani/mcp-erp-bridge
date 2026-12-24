@@ -16,6 +16,7 @@ class Limits:
     reason_max_length: int
     approval_expiry_minutes: int
     erp_timeout_seconds: int
+    erp_logoff_timeout_seconds: int
     lock_retry_interval_seconds: int
     lock_retry_total_seconds: int
     checking_window_minutes: int
@@ -54,6 +55,8 @@ class Settings:
     allowed_origins: frozenset[str]
     erp_read_url: str
     erp_change_url: str
+    erp_user: str = field(repr=False)
+    erp_password: str = field(repr=False)
     timezone: ZoneInfo
     limits: Limits
 
@@ -65,6 +68,8 @@ class Settings:
             allowed_origins=frozenset(o.strip() for o in origins if o.strip()),
             erp_read_url=env["ERP_READ_URL"],
             erp_change_url=env["ERP_CHANGE_URL"],
+            erp_user=env["ERP_USER"],
+            erp_password=env["ERP_PASSWORD"],
             timezone=ZoneInfo(env.get("TIMEZONE") or "UTC"),
             limits=load_limits(env),
         )

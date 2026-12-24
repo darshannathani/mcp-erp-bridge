@@ -37,8 +37,27 @@ services:
       retries: 30
       start_period: 30s
 
+  # The only way from the bridge to the ERP, so that network faults can be added.
+  # One proxy carries Z_PO_CHANGE and one everything else.
+  faults:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes:
+      - ./faults/toxiproxy.json:/config/toxiproxy.json:ro
+    depends_on:
+      erp:
+        condition: service_healthy
+    networks: [erp_back, erp_front]
+    healthcheck:
+      # The image has no shell.
+      test: ["CMD", "/toxiproxy-cli", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 networks:
   erp_back:
+  erp_front:
 
 volumes:
   erp-db-data:

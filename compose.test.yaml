@@ -3,3 +3,7 @@ services:
   erp:
     ports:
       - "127.0.0.1:8082:8080"
+  faults:
+    ports:
+      # Toxiproxy's admin API
+      - "127.0.0.1:8474:8474"

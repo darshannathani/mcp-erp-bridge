@@ -11,6 +11,8 @@ reason_max_length = 200
 approval_expiry_minutes = 30
 
 erp_timeout_seconds = 10
+# Logoff waits in the ERP for the session's running request, so it gets longer
+erp_logoff_timeout_seconds = 30
 lock_retry_interval_seconds = 5
 lock_retry_total_seconds = 60
 # How long a lost reply is investigated before a person is asked
