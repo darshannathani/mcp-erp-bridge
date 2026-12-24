@@ -29,7 +29,11 @@ docker compose run --rm demo conflict --auto-approve
 
 `--auto-approve` makes the demo log in to the approval page and approve, as a person would. Leave it out to decide yourself: the demo prints the address, http://127.0.0.1:8090, and waits for up to 5 minutes. The user name is `APPROVAL_USER` and the password `APPROVAL_PASSWORD` in `.env`.
 
-The first start downloads the images and builds four of our own.
+The first start downloads the images and builds our own, including the demo's on its first run. The finished images take about 5 GB of disk. Measured on one Windows 11 machine with Docker (22 CPUs, 16 GB for Docker):
+
+- Building the ERP image from nothing took about 13 minutes, nearly all of it Maven downloads. It depends on your connection. If a download fails, run the command again.
+- With the images built, the stack was up and healthy in about 1 minute.
+- The containers used up to 3.2 GB of memory while starting and about 2.7 GB afterwards, most of it the Oracle database.
 
 To stop: `docker compose down`. To also delete the data: `docker compose down -v`.
 
@@ -120,6 +124,7 @@ The stand-in imitates how an old ERP feels: SOAP 1.1 with a WSDL, SAP-style fiel
 - One approver login. There is no user management and no second approver.
 - The passwords and tokens in `.env.example` are demo values. Do not use them anywhere else.
 - Plain HTTP, published on 127.0.0.1 only. Do not expose these ports.
+- The images are pinned by multi-platform digest, each for both `linux/amd64` and `linux/arm64`. Everything here was run on `amd64` only.
 - Anyone who can open http://127.0.0.1:6274 on your machine can use the Inspector: its page carries its own access token.
 - The `erp` and `bridge` services run as single instances. A second bridge would be a second save worker.
 - After the bridge is killed during a save, the change may take about 5 minutes to settle: the ERP keeps the dead session's lock until it expires.
