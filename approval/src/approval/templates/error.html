@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>Purchase order changes</h1>
+<p class="notice" role="alert">{{ message }}</p>
+{% if note %}<p>{{ note }}</p>{% endif %}
+<p><a href="/">Back to the list</a></p>
+{% endblock %}

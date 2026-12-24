@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block head %}<meta http-equiv="refresh" content="5">{% endblock %}
+
+{% macro field(change) %}{{ "Quantity" if change.kind == "quantity" else "Delivery date" }}{% endmacro %}
+{% macro unit(change) %}{% if change.kind == "quantity" %} <bdi>{{ change.unit }}</bdi>{% endif %}{% endmacro %}
+
+{% block main %}
+<header class="top">
+<h1>Purchase order changes</h1>
+<form method="post" action="/logout">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<span><bdi>{{ user }}</bdi></span>
+<button>Log out</button>
+</form>
+</header>
+
+{# Always there, so that nothing below moves when the message goes away. #}
+<div class="result" role="status">{% if result %}<p class="notice">{{ result }}</p>{% endif %}</div>
+
+<h2>Pending changes ({{ pending|length }})</h2>
+{% if not pending %}<p class="quiet">Nothing is waiting for a decision.</p>{% endif %}
+{% for change in pending %}
+<article aria-labelledby="order-{{ change.id }}">
+<div class="heading">
+<h3 id="order-{{ change.id }}">Order <bdi>{{ change.order_number }}</bdi>, line {{ change.line }}</h3>
+<p class="quiet">expires in {{ change.minutes_left }} min</p>
+</div>
+<p class="untrusted"><bdi>{{ change.description }}</bdi>, supplier <bdi>{{ change.supplier_name }}</bdi></p>
+<table>
+<thead><tr><td></td><th scope="col">Now</th><th scope="col">After</th></tr></thead>
+<tbody><tr>
+<th scope="row">{{ field(change) }}</th>
+<td><bdi>{{ change.before }}</bdi>{{ unit(change) }}</td>
+<td class="after"><bdi>{{ change.after }}</bdi>{{ unit(change) }}</td>
+</tr></tbody>
+</table>
+<p class="untrusted">Asked by: <bdi>{{ change.agent }}</bdi></p>
+<figure>
+<figcaption>Reason, written by the agent:</figcaption>
+<blockquote class="untrusted"><bdi>{{ change.reason }}</bdi></blockquote>
+</figure>
+<p class="summary" id="change-{{ change.id }}">Order <bdi>{{ change.order_number }}</bdi>, line {{ change.line }}:
+{{ field(change)|lower }} from <bdi>{{ change.before }}</bdi>{{ unit(change) }}
+to <bdi>{{ change.after }}</bdi>{{ unit(change) }}.</p>
+<form class="decision" method="post" action="/changes/{{ change.id }}/decision">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button name="decision" value="reject" aria-describedby="change-{{ change.id }}">Reject</button>
+<button class="primary" name="decision" value="approve" aria-describedby="change-{{ change.id }}">Approve</button>
+</form>
+</article>
+{% endfor %}
+
+<h2>Recent</h2>
+{% if not recent %}<p class="quiet">No changes yet.</p>{% endif %}
+<ul class="recent">
+{% for change in recent %}
+<li class="{{ change.state }}{% if change.state == 'needs_attention' %} attention{% endif %}">
+<span><bdi>{{ change.order_number }}</bdi>, line {{ change.line }}</span>
+<span>{{ field(change)|lower }} <bdi>{{ change.before }}</bdi> → <bdi>{{ change.after }}</bdi>{{ unit(change) }}</span>
+<strong>{{ statuses[change.state] }}</strong>
+{% if change.detail %}<span class="detail untrusted"><bdi>{{ change.detail }}</bdi></span>{% endif %}
+</li>
+{% endfor %}
+</ul>
+{% endblock %}

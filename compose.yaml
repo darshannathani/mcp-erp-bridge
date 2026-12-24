@@ -105,12 +105,36 @@ services:
       retries: 10
       start_period: 10s
 
+  # Where a person approves or rejects. It reaches the store and nothing else.
+  approval:
+    build: ./approval
+    environment:
+      APPROVAL_USER: ${APPROVAL_USER:?copy .env.example to .env}
+      APPROVAL_PASSWORD: ${APPROVAL_PASSWORD:?copy .env.example to .env}
+      APPROVAL_SESSION_SECRET: ${APPROVAL_SESSION_SECRET:?copy .env.example to .env}
+      # The host names it answers to; approval is for the demo container.
+      APPROVAL_ALLOWED_HOSTS: 127.0.0.1,localhost,approval
+      DATABASE_URL: postgresql://approval_app:${APPROVAL_DB_PASSWORD:?copy .env.example to .env}@store:5432/bridge
+    ports:
+      - "127.0.0.1:${APPROVAL_PORT:-8090}:8080"
+    depends_on:
+      store:
+        condition: service_healthy
+    networks: [approval_data, approval_front]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
 networks:
   agents:
   erp_back:
   erp_front:
   bridge_data:
   approval_data:
+  approval_front:
 
 volumes:
   erp-db-data:
