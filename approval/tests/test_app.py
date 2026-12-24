@@ -355,19 +355,92 @@ def test_recent_holds_the_twenty_latest(user, db):
         ("reject", "rejected", "Rejected. Nothing will be saved."),
     ],
 )
-def test_a_decision_is_recorded_and_its_result_shown_once(user, db, decision, state, message):
+def test_a_decision_is_recorded_and_its_result_shown(user, db, decision, state, message):
     change = propose(db)
     response = decide(user, change, decision)
-    assert response.status_code == 303 and response.headers["location"] == "/"
+    assert response.status_code == 303 and response.headers["location"] == "/result"
     row = query(db["bridge_app"], "SELECT state, decided_by FROM changes WHERE id = %s", change)
     assert row == [(state, USER)]
-    assert message in user.get("/").text
+    assert message in user.get("/result").text
     assert message not in user.get("/").text
 
 
 def test_a_link_can_not_make_up_a_message(user):
-    page = user.get("/?result=approved&message=Approved&flash=approved").text
-    assert "Approved" not in page
+    made_up = "?result=approved&code=approved&message=Approved"
+    assert "Approved" not in user.get(f"/{made_up}").text
+    response = user.get(f"/result{made_up}")
+    assert response.status_code == 303 and response.headers["location"] == "/"
+
+
+def test_the_result_needs_a_login(user, db):
+    change = propose(db)
+    token = csrf_in(user.get("/").text)
+    decide(user, change, csrf=token)
+    user.post("/logout", data={"csrf": token})
+    response = user.get("/result")
+    assert response.status_code == 303 and response.headers["location"] == "/login"
+    assert "4500004711" not in response.text
+    # Nor does the next login inherit it.
+    log_in(user)
+    assert user.get("/result").headers["location"] == "/"
+
+
+def assert_nothing_to_press(page):
+    """No form, no refresh, and only the way back, which is first on the page."""
+    assert "<form" not in page and "<button" not in page and "/decision" not in page
+    assert 'http-equiv="refresh"' not in page
+    assert re.findall(r"<a [^>]*>", page) == ['<a class="back" href="/">']
+    assert page.index('class="back"') < page.index("<h1")
+
+
+@pytest.mark.parametrize(
+    "how, decision, message",
+    [
+        ("recorded", "approve", "Approved. The change will now be saved to the ERP."),
+        ("recorded", "reject", "Rejected. Nothing will be saved."),
+        ("repeated", "approve", "You already approved this change."),
+        ("repeated", "reject", "You already rejected this change."),
+        ("refused", "approve", GONE),
+        ("expired", "reject", GONE),
+    ],
+)
+def test_after_a_decision_comes_a_page_that_names_it(user, db, how, decision, message):
+    change = propose(db, kind="quantity", before="100", after="120",
+                     minutes=-1 if how == "expired" else 30)  # fmt: skip
+    propose(db, line=20)  # still waiting: it must not be offered here
+    token = csrf_in(user.get("/").text)
+    if how == "repeated":
+        decide(user, change, decision, csrf=token)
+    if how == "refused":
+        query(db["approval_app"], "SELECT decide_change(%s, 'approved', 'first')", change)
+    assert decide(user, change, decision, csrf=token).headers["location"] == "/result"
+    # The same after a reload: it can not vanish.
+    for _ in range(2):
+        page = user.get("/result").text
+        shown = text_of(page)
+        assert message in shown
+        assert "Order 4500004711, line 10: quantity from 100 PC to 120 PC." in shown
+        assert "line 20" not in shown
+        assert_nothing_to_press(page)
+
+
+def test_a_result_for_no_change_names_none(user):
+    decide(user, "00000000-0000-0000-0000-000000000000")
+    page = user.get("/result").text
+    assert GONE in page and "Order" not in text_of(page).replace("Purchase order", "")
+    assert_nothing_to_press(page)
+
+
+def test_error_pages_after_a_decision_offer_nothing_to_press(user, db):
+    change = propose(db)
+    page = user.post(f"/changes/{change}/decision", data={"decision": "approve"}).text
+    assert_nothing_to_press(page)
+
+
+def test_the_way_back_can_not_be_hit_at_once(client):
+    css = client.get("/static/style.css").text
+    assert re.search(r"\.back \{[^}]*animation: arrive 0s 1s backwards", css)
+    assert re.search(r"@keyframes arrive \{ from \{ visibility: hidden", css)
 
 
 @pytest.mark.parametrize("token", [None, "", "wrong"])
@@ -414,7 +487,7 @@ def test_deciding_what_can_not_be_decided(user, db, how):
     before = state_of(db, change)
     target = "00000000-0000-0000-0000-000000000000" if how == "unknown" else change
     assert decide(user, target).status_code == 303
-    assert GONE in user.get("/").text
+    assert GONE in user.get("/result").text
     assert state_of(db, change) == before
 
 
@@ -438,7 +511,7 @@ def test_approving_again_says_so(user, db, state):
     for step in LATER[state]:
         query(db["bridge_app"], "UPDATE changes SET state = %s WHERE id = %s", step, change)
     assert decide(user, change, csrf=token).status_code == 303
-    page = user.get("/").text
+    page = user.get("/result").text
     assert "You already approved this change." in page
     assert "Nothing was done" not in page
     assert state_of(db, change) == state
@@ -450,7 +523,7 @@ def test_rejecting_again_says_so(user, db):
     token = csrf_in(user.get("/").text)
     decide(user, change, "reject", csrf=token)
     decide(user, change, "reject", csrf=token)
-    page = user.get("/").text
+    page = user.get("/result").text
     assert "You already rejected this change." in page
     assert "Nothing was done" not in page
 
@@ -462,7 +535,7 @@ def test_the_opposite_decision_afterwards_does_nothing(user, db, first, second):
     decide(user, change, first, csrf=token)
     before = state_of(db, change)
     decide(user, change, second, csrf=token)
-    page = user.get("/").text
+    page = user.get("/result").text
     assert GONE in page and "You already" not in page
     assert state_of(db, change) == before
 
@@ -474,7 +547,7 @@ def test_a_repeat_that_can_not_be_looked_up_claims_nothing(db):
         with client_for(url) as client:
             log_in(client)
             decide(client, change)
-            page = client.get("/").text
+            page = client.get("/result").text
     assert "may or may not have been recorded" in page
     assert "Nothing was done" not in page
 
@@ -491,7 +564,7 @@ def test_two_approvals_at_once(db):
         def approve(client, token):
             barrier.wait()
             assert decide(client, change, csrf=token).status_code == 303
-            return client.get("/").text
+            return client.get("/result").text
 
         with ThreadPoolExecutor(2) as threads:
             pages = list(threads.map(approve, clients, tokens))
@@ -542,24 +615,25 @@ def test_a_decision_whose_answer_is_lost(db, hang):
             response = decide(client, change)
             assert time.monotonic() - started < 6
             assert response.status_code == 303
-            page = client.get("/").text
+            page = client.get("/result").text
+    assert "Order 4500004711, line 10" in text_of(page)
+    assert_nothing_to_press(page)
     assert "may or may not have been recorded" in page
     assert "Nothing was done" not in page and "recorded nothing" not in page
     assert state_of(db, change) == "approved"
 
 
-def test_a_lost_answer_is_still_told_when_the_list_is_unavailable(db):
+def test_a_lost_answer_is_told_even_if_the_store_is_gone(db):
     change = propose(db)
     with lossy(db["approval_app"], b"SELECT decide_change") as url:
         with client_for(url) as client:
             log_in(client)
             decide(client, change)
             client.app.store._url = CLOSED_STORE
-            response = client.get("/")
-            assert_unavailable(response)
-            assert "may or may not have been recorded" in response.text
-            client.app.store._url = db["approval_app"]
-            assert "may or may not have been recorded" in client.get("/").text
+            response = client.get("/result")
+    assert response.status_code == 200
+    assert "may or may not have been recorded" in response.text
+    assert "Order 4500004711, line 10" in text_of(response.text)
 
 
 def test_an_unexpected_error_gives_a_plain_page_with_the_headers(db, monkeypatch):

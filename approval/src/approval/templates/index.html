@@ -2,8 +2,7 @@
 {# Not while something is pending: nothing may move under the pointer or take the focus. #}
 {% block head %}{% if not pending %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
 
-{% macro field(change) %}{{ "Quantity" if change.kind == "quantity" else "Delivery date" }}{% endmacro %}
-{% macro unit(change) %}{% if change.kind == "quantity" %} <bdi>{{ change.unit }}</bdi>{% endif %}{% endmacro %}
+{% from "change.html" import field, unit, sentence %}
 
 {% block main %}
 <header class="top">
@@ -14,9 +13,6 @@
 <button>Log out</button>
 </form>
 </header>
-
-{# Always there, so that nothing below moves when the message goes away. #}
-<div class="result" role="status">{% if result %}<p class="notice">{{ result }}</p>{% endif %}</div>
 
 <h2>Pending changes ({{ pending|length }})</h2>
 {% if pending %}
@@ -43,9 +39,7 @@
 <figcaption>Reason, written by the agent:</figcaption>
 <blockquote class="untrusted"><bdi>{{ change.reason }}</bdi></blockquote>
 </figure>
-<p class="summary" id="change-{{ change.id }}">Order <bdi>{{ change.order_number }}</bdi>, line {{ change.line }}:
-{{ field(change)|lower }} from <bdi>{{ change.before }}</bdi>{{ unit(change) }}
-to <bdi>{{ change.after }}</bdi>{{ unit(change) }}.</p>
+<p class="summary" id="change-{{ change.id }}">{{ sentence(change) }}</p>
 <form class="decision" method="post" action="/changes/{{ change.id }}/decision">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <button name="decision" value="reject" aria-describedby="change-{{ change.id }}">Reject</button>

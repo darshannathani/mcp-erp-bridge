@@ -1,0 +1,6 @@
+{# How a change is put in words, the same before and after the decision. #}
+{% macro field(change) %}{{ "Quantity" if change.kind == "quantity" else "Delivery date" }}{% endmacro %}
+{% macro unit(change) %}{% if change.kind == "quantity" %} <bdi>{{ change.unit }}</bdi>{% endif %}{% endmacro %}
+{% macro sentence(change) %}Order <bdi>{{ change.order_number }}</bdi>, line {{ change.line }}:
+{{ field(change)|lower }} from <bdi>{{ change.before }}</bdi>{{ unit(change) }}
+to <bdi>{{ change.after }}</bdi>{{ unit(change) }}.{% endmacro %}

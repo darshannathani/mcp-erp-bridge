@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "change.html" import sentence %}
+{% block title %}Result - Purchase order changes{% endblock %}
+{# Where a decision lands. Nothing here to press but the way back: a second click must not decide. #}
+{% block main %}
+<a class="back" href="/">Back to the list</a>
+<h1>Result</h1>
+<p class="notice" role="status">{{ message }}</p>
+{% if change %}<p class="summary">{{ sentence(change) }}</p>{% endif %}
+{% endblock %}

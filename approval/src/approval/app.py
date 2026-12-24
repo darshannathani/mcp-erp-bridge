@@ -37,7 +37,7 @@ _MAX_FORM_BYTES = 4096
 _LOGIN_COOKIE = "approval_login"
 
 _DECISIONS = {"approve": "approved", "reject": "rejected"}
-# What is told once after a decision. The session holds only the key.
+# What is told after a decision. The session holds only the key.
 _RESULTS = {
     "approved": "Approved. The change will now be saved to the ERP.",
     "rejected": "Rejected. Nothing will be saved.",
@@ -197,15 +197,12 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.monotonic) 
         if not logged_in(request):
             return RedirectResponse("/login", 303)
         pending, recent = store.lists()
-        # Taken out only now, so that it is not lost if the store fails.
-        result = _RESULTS.get(request.session.pop("result", None), "")
         return page(
             request,
             "index.html",
             pending=pending,
             recent=recent,
             statuses=_STATUSES,
-            result=result,
             user=settings.user,
             loaded=datetime.now(UTC).strftime("%H:%M:%S UTC"),
             csrf=request.session["csrf"],
@@ -226,12 +223,14 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.monotonic) 
         except ValueError:
             raise HTTPException(404) from None
         try:
+            # Read first, so that the result can name the change whatever happens then.
+            found = await run_in_threadpool(store.find, change)
             outcome = await run_in_threadpool(store.decide, change, decision, settings.user)
-            result = {"recorded": decision, "repeated": f"already_{decision}", "refused": "gone"}[
+            code = {"recorded": decision, "repeated": f"already_{decision}", "refused": "gone"}[
                 outcome
             ]
         except StoreOutcomeUnknown:
-            result = "unknown"
+            code = "unknown"
         except StoreUnavailable:
             return error_page(
                 request,
@@ -239,8 +238,20 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.monotonic) 
                 "The store is unavailable, so this click recorded nothing.",
                 "Look at the list when it is back.",
             )
-        request.session["result"] = result
-        return RedirectResponse("/", 303)
+        # In the signed cookie, not in the URL: no link can make up a result.
+        request.session["result"] = {"code": code, "change": found}
+        # Not to the list: the next change's button would be under the pointer.
+        return RedirectResponse("/result", 303)
+
+    @app.get("/result")
+    def show_result(request: Request):
+        if not logged_in(request):
+            return RedirectResponse("/login", 303)
+        result = request.session.get("result")
+        if result is None:
+            return RedirectResponse("/", 303)
+        message = _RESULTS[result["code"]]
+        return page(request, "result.html", message=message, change=result["change"])
 
     @app.get("/health")
     def health():
@@ -252,9 +263,7 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.monotonic) 
 
     @app.exception_handler(StoreUnavailable)
     async def unavailable(request: Request, error: StoreUnavailable):
-        # A decision that was not yet told must not get lost behind this page.
-        note = _RESULTS.get(request.session.get("result"), "")
-        return error_page(request, 503, "The store is unavailable. Try again in a moment.", note)
+        return error_page(request, 503, "The store is unavailable. Try again in a moment.")
 
     @app.exception_handler(StarletteHTTPException)
     async def refused(request: Request, error: StarletteHTTPException):

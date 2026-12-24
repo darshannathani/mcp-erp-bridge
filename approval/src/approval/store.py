@@ -61,6 +61,15 @@ class Store:
             cursor = connection.cursor(row_factory=dict_row)
             return cursor.execute(_PENDING).fetchall(), cursor.execute(_RECENT).fetchall()
 
+    def find(self, change_id: uuid.UUID) -> dict | None:
+        """What a change would write. None of it can be altered later."""
+        with self._connect() as (connection, _):
+            cursor = connection.cursor(row_factory=dict_row)
+            return cursor.execute(
+                "SELECT order_number, line, kind, before, after, unit FROM changes WHERE id = %s",
+                (change_id,),
+            ).fetchone()
+
     def decide(self, change_id: uuid.UUID, decision: str, who: str) -> str:
         """Record 'approved' or 'rejected'.
 
