@@ -4,6 +4,7 @@ import secrets
 import time
 import uuid
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -40,6 +41,8 @@ _DECISIONS = {"approve": "approved", "reject": "rejected"}
 _RESULTS = {
     "approved": "Approved. The change will now be saved to the ERP.",
     "rejected": "Rejected. Nothing will be saved.",
+    "already_approved": "You already approved this change.",
+    "already_rejected": "You already rejected this change.",
     "gone": "This change was already decided or has expired. Nothing was done.",
     "unknown": "Your decision was not confirmed. It may or may not have been recorded: "
     "check the list.",
@@ -204,6 +207,7 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.monotonic) 
             statuses=_STATUSES,
             result=result,
             user=settings.user,
+            loaded=datetime.now(UTC).strftime("%H:%M:%S UTC"),
             csrf=request.session["csrf"],
         )
 
@@ -222,8 +226,10 @@ def create_app(settings: Settings, clock: Callable[[], float] = time.monotonic) 
         except ValueError:
             raise HTTPException(404) from None
         try:
-            done = await run_in_threadpool(store.decide, change, decision, settings.user)
-            result = decision if done else "gone"
+            outcome = await run_in_threadpool(store.decide, change, decision, settings.user)
+            result = {"recorded": decision, "repeated": f"already_{decision}", "refused": "gone"}[
+                outcome
+            ]
         except StoreOutcomeUnknown:
             result = "unknown"
         except StoreUnavailable:

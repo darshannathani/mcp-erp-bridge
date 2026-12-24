@@ -1,5 +1,6 @@
 {% extends "base.html" %}
-{% block head %}<meta http-equiv="refresh" content="5">{% endblock %}
+{# Not while something is pending: nothing may move under the pointer or take the focus. #}
+{% block head %}{% if not pending %}<meta http-equiv="refresh" content="5">{% endif %}{% endblock %}
 
 {% macro field(change) %}{{ "Quantity" if change.kind == "quantity" else "Delivery date" }}{% endmacro %}
 {% macro unit(change) %}{% if change.kind == "quantity" %} <bdi>{{ change.unit }}</bdi>{% endif %}{% endmacro %}
@@ -18,6 +19,9 @@
 <div class="result" role="status">{% if result %}<p class="notice">{{ result }}</p>{% endif %}</div>
 
 <h2>Pending changes ({{ pending|length }})</h2>
+{% if pending %}
+<p class="loaded"><span class="quiet">Loaded at {{ loaded }}</span> <a href="/">Check for new changes</a></p>
+{% endif %}
 {% if not pending %}<p class="quiet">Nothing is waiting for a decision.</p>{% endif %}
 {% for change in pending %}
 <article aria-labelledby="order-{{ change.id }}">

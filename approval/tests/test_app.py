@@ -216,7 +216,29 @@ def test_the_page_shows_what_will_be_written(user, db):
         "Order 4500004711, line 10: delivery date from 2027-01-08 to 2027-01-15." in shown
     )
     assert 'value="approve"' in page and 'value="reject"' in page
-    assert '<meta http-equiv="refresh" content="5">' in page
+
+
+REFRESH = '<meta http-equiv="refresh" content="5">'
+CHECK_LINK = '<a href="/">Check for new changes</a>'
+
+
+def test_nothing_moves_by_itself_while_a_change_is_pending(user, db):
+    propose(db)
+    page = user.get("/").text
+    assert 'http-equiv="refresh"' not in page
+    assert CHECK_LINK in page
+    # So that the minutes left are not taken for live values.
+    assert re.search(r"Loaded at \d\d:\d\d:\d\d UTC", text_of(page))
+
+
+@pytest.mark.parametrize("left", ["nothing", "decided", "expired"])
+def test_the_list_refreshes_itself_while_nothing_is_pending(user, db, left):
+    if left != "nothing":
+        change = propose(db, minutes=-1 if left == "expired" else 30)
+        query(db["approval_app"], "SELECT decide_change(%s, 'rejected', 'x')", change)
+    page = user.get("/").text
+    assert REFRESH in page
+    assert CHECK_LINK not in page and "Loaded at" not in page
 
 
 def test_a_quantity_has_its_unit(user, db):
@@ -396,6 +418,67 @@ def test_deciding_what_can_not_be_decided(user, db, how):
     assert state_of(db, change) == before
 
 
+# The states a change may go through after it was approved.
+LATER = {
+    "approved": [],
+    "saving": ["saving"],
+    "checking": ["saving", "checking"],
+    "saved": ["saving", "saved"],
+    "conflict": ["saving", "conflict"],
+    "failed": ["saving", "failed"],
+    "needs_attention": ["saving", "checking", "needs_attention"],
+}
+
+
+@pytest.mark.parametrize("state", LATER)
+def test_approving_again_says_so(user, db, state):
+    change = propose(db)
+    token = csrf_in(user.get("/").text)
+    decide(user, change, csrf=token)
+    for step in LATER[state]:
+        query(db["bridge_app"], "UPDATE changes SET state = %s WHERE id = %s", step, change)
+    assert decide(user, change, csrf=token).status_code == 303
+    page = user.get("/").text
+    assert "You already approved this change." in page
+    assert "Nothing was done" not in page
+    assert state_of(db, change) == state
+    assert query(db["postgres"], "SELECT count(*) FROM audit_log") == [(1,)]
+
+
+def test_rejecting_again_says_so(user, db):
+    change = propose(db)
+    token = csrf_in(user.get("/").text)
+    decide(user, change, "reject", csrf=token)
+    decide(user, change, "reject", csrf=token)
+    page = user.get("/").text
+    assert "You already rejected this change." in page
+    assert "Nothing was done" not in page
+
+
+@pytest.mark.parametrize("first, second", [("approve", "reject"), ("reject", "approve")])
+def test_the_opposite_decision_afterwards_does_nothing(user, db, first, second):
+    change = propose(db)
+    token = csrf_in(user.get("/").text)
+    decide(user, change, first, csrf=token)
+    before = state_of(db, change)
+    decide(user, change, second, csrf=token)
+    page = user.get("/").text
+    assert GONE in page and "You already" not in page
+    assert state_of(db, change) == before
+
+
+def test_a_repeat_that_can_not_be_looked_up_claims_nothing(db):
+    change = propose(db)
+    query(db["approval_app"], "SELECT decide_change(%s, 'approved', %s)", change, USER)
+    with lossy(db["approval_app"], b"SELECT state, decided_by") as url:
+        with client_for(url) as client:
+            log_in(client)
+            decide(client, change)
+            page = client.get("/").text
+    assert "may or may not have been recorded" in page
+    assert "Nothing was done" not in page
+
+
 def test_two_approvals_at_once(db):
     change = propose(db)
     barrier = threading.Barrier(2)
@@ -412,7 +495,8 @@ def test_two_approvals_at_once(db):
 
         with ThreadPoolExecutor(2) as threads:
             pages = list(threads.map(approve, clients, tokens))
-    assert sorted(GONE in page for page in pages) == [False, True]
+    assert sorted("You already approved this change." in page for page in pages) == [False, True]
+    assert not any(GONE in page for page in pages)
     assert sorted("Approved. The change" in page for page in pages) == [False, True]
     assert query(db["postgres"], "SELECT count(*) FROM audit_log") == [(1,)]
 

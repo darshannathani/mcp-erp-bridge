@@ -43,6 +43,7 @@ a { color: var(--accent); }
 /* Text from agents and the ERP: it wraps anywhere and stays inside its own box. */
 .untrusted, .summary, td, h3 { overflow-wrap: anywhere; }
 .untrusted { overflow: hidden; }
+.loaded { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1rem; }
 bdi { unicode-bidi: isolate; }
 
 .top, .heading, .top form {

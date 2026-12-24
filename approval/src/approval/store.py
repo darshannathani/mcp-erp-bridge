@@ -61,14 +61,26 @@ class Store:
             cursor = connection.cursor(row_factory=dict_row)
             return cursor.execute(_PENDING).fetchall(), cursor.execute(_RECENT).fetchall()
 
-    def decide(self, change_id: uuid.UUID, decision: str, who: str) -> bool:
-        """Record 'approved' or 'rejected'. False if there was nothing to decide."""
+    def decide(self, change_id: uuid.UUID, decision: str, who: str) -> str:
+        """Record 'approved' or 'rejected'.
+
+        Returns 'recorded', or 'repeated' if this person had made this decision before (a
+        second click), or 'refused' if there was nothing to decide.
+        """
         with self._connect() as (connection, committing):
             committing()  # the statement commits by itself
             cursor = connection.execute(
                 "SELECT decide_change(%s, %s, %s)", (change_id, decision, who)
             )
-            return cursor.fetchone()[0]
+            if cursor.fetchone()[0]:
+                return "recorded"
+            # An earlier decision may have moved on since: approved, saving, saved, ...
+            cursor = connection.execute(
+                "SELECT state, decided_by FROM changes WHERE id = %s", (change_id,)
+            )
+            state, decided_by = cursor.fetchone() or (None, None)
+            same_one = decided_by == who and (state == "rejected") == (decision == "rejected")
+            return "repeated" if same_one else "refused"
 
     @contextlib.contextmanager
     def _connect(self):
