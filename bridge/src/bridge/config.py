@@ -23,7 +23,11 @@ class Limits:
     lock_retry_interval_seconds: int
     lock_retry_total_seconds: int
     checking_window_minutes: int
+    check_interval_seconds: int
     max_resends: int
+    worker_poll_interval_seconds: int
+    expiry_interval_seconds: int
+    shutdown_grace_seconds: int
     tool_calls_per_minute: int
 
 
@@ -37,6 +41,13 @@ def load_limits(env: Mapping[str, str] = os.environ) -> Limits:
     if calls < 1:
         raise ValueError("TOOL_CALLS_PER_MINUTE must be at least 1")
     return replace(limits, tool_calls_per_minute=calls)
+
+
+def _required(env: Mapping[str, str], name: str) -> str:
+    value = env.get(name, "").strip()
+    if not value:
+        raise ValueError(f"{name} must be set")
+    return value
 
 
 def _parse_agent_tokens(value: str) -> dict[str, str]:
@@ -70,11 +81,11 @@ class Settings:
         return cls(
             agent_tokens=_parse_agent_tokens(env.get("AGENT_TOKENS", "")),
             allowed_origins=frozenset(o.strip() for o in origins if o.strip()),
-            erp_read_url=env["ERP_READ_URL"],
-            erp_change_url=env["ERP_CHANGE_URL"],
-            erp_user=env["ERP_USER"],
-            erp_password=env["ERP_PASSWORD"],
-            database_url=env["DATABASE_URL"],
+            erp_read_url=_required(env, "ERP_READ_URL"),
+            erp_change_url=_required(env, "ERP_CHANGE_URL"),
+            erp_user=_required(env, "ERP_USER"),
+            erp_password=_required(env, "ERP_PASSWORD"),
+            database_url=_required(env, "DATABASE_URL"),
             timezone=ZoneInfo(env.get("TIMEZONE") or "UTC"),
             limits=load_limits(env),
         )

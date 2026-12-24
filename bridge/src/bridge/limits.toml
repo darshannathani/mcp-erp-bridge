@@ -23,7 +23,16 @@ lock_retry_interval_seconds = 5
 lock_retry_total_seconds = 60
 # How long a lost reply is investigated before a person is asked
 checking_window_minutes = 10
+# How long to wait before looking into the same lost reply again
+check_interval_seconds = 15
 max_resends = 1
+
+# How long the worker rests when there is nothing to do
+worker_poll_interval_seconds = 2
+# How often old proposals are swept
+expiry_interval_seconds = 60
+# How long a save may go on when the bridge is told to stop
+shutdown_grace_seconds = 20
 
 # Per agent. The environment variable TOOL_CALLS_PER_MINUTE overrides this.
 tool_calls_per_minute = 60

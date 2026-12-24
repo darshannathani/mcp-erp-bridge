@@ -48,7 +48,7 @@ _WHAT_HAPPENED = {
     "to the ERP. It expires at expires_at. Ask again later.",
     "approved": "A person accepted it, and it is waiting to be saved. Ask again shortly.",
     "saving": "It is being saved to the ERP. Ask again shortly.",
-    "checking": "The ERP's reply was lost, so the bridge is checking whether the change was "
+    "checking": "The ERP has not confirmed the change, so the bridge is checking whether it was "
     "saved. Do not propose it again. Ask again shortly.",
     "saved": "The change was saved to the ERP.",
     "rejected": "A person rejected it. Nothing was written to the ERP. Do not propose it again "
@@ -58,8 +58,8 @@ _WHAT_HAPPENED = {
     "written. Read the order again with get_purchase_order and make a new proposal.",
     "failed": "The change was not saved and nothing was written to the ERP. Read the order "
     "again with get_purchase_order before making a new proposal.",
-    "needs_attention": "It is not known whether the ERP saved the change. A person must check "
-    "the ERP. Do not propose it again.",
+    "needs_attention": "The bridge could not complete the change. The detail says what is known. "
+    "A person must check the ERP. Do not propose it again.",
 }
 
 

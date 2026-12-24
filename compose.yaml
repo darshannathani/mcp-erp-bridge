@@ -75,7 +75,38 @@ services:
       timeout: 5s
       retries: 20
 
+  # The MCP server and the worker that saves approved changes. It reaches the ERP only
+  # through faults. Never run a second one: there must be only one worker.
+  bridge:
+    build: ./bridge
+    environment:
+      # name:token of each agent, separated by commas
+      AGENT_TOKENS: ${AGENT_TOKENS:?copy .env.example to .env}
+      ERP_READ_URL: http://faults:9001/ws
+      ERP_CHANGE_URL: http://faults:9002/ws
+      ERP_USER: BRIDGE
+      ERP_PASSWORD: ${ERP_BRIDGE_PASSWORD:?copy .env.example to .env}
+      DATABASE_URL: postgresql://bridge_app:${BRIDGE_DB_PASSWORD:?copy .env.example to .env}@store:5432/bridge
+    ports:
+      - "127.0.0.1:${BRIDGE_PORT:-8080}:8080"
+    depends_on:
+      faults:
+        condition: service_healthy
+      store:
+        condition: service_healthy
+    networks: [agents, bridge_data, erp_front]
+    # Longer than shutdown_grace_seconds, so that a save can finish.
+    stop_grace_period: 40s
+    healthcheck:
+      # Fails too when the worker has stopped.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
 networks:
+  agents:
   erp_back:
   erp_front:
   bridge_data:

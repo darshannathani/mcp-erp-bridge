@@ -9,7 +9,6 @@ import logging
 import math
 import re
 import time
-import traceback
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from jsonschema.exceptions import best_match
 from bridge import jsonrpc
 from bridge.config import load_limits
 from bridge.jsonrpc import RpcError
+from bridge.logs import describe
 
 PROTOCOL_VERSION = "2026-07-28"
 HEADER_MISMATCH = -32020
@@ -81,15 +81,8 @@ class McpServer:
         except RpcError as error:
             return _error(request, error)
         except Exception as exception:
-            # The message and the source lines of a traceback may hold a secret,
-            # so only the type and the code locations are logged.
-            frames = traceback.extract_tb(exception.__traceback__)
-            log.error(
-                "Request %s failed with %s at %s",
-                request.method if request else "?",
-                type(exception).__name__,
-                " > ".join(f"{f.filename}:{f.lineno} {f.name}" for f in frames),
-            )
+            method = request.method if request else "?"
+            log.error("Request %s failed with %s", method, describe(exception))
             return _error(request, RpcError(jsonrpc.INTERNAL_ERROR, "Internal error", 200))
         result = {
             "resultType": "complete",

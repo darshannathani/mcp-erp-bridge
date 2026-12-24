@@ -234,6 +234,40 @@ def test_move_changes_progress_fields_only(store, field):
         run(store.move(change.id, "pending", "expired", **{field: "x"}))
 
 
+def test_a_late_move_of_an_earlier_attempt_does_nothing(db, store):
+    change = create(store)
+    reach(db, store, change.id, "checking")
+    assert run(store.move(change.id, "checking", "saving", if_resend_count=0, resend_count=1))
+
+    # Sent before the resend, but the store only gets to it now.
+    assert run(store.move(change.id, "saving", "failed", if_resend_count=0)) is False
+
+    assert run(store.get_change(change.id)).state == "saving"
+    assert run(store.move(change.id, "saving", "saved", if_resend_count=1))
+
+
+def test_the_workers_moves_are_audited_with_the_move_itself(db, store):
+    old, change = create(store, line=20, lifetime=timedelta(0)), create(store)
+    decide(db, change.id)
+    run(store.expire_old())
+    run(store.claim_approved())
+    run(store.recover_interrupted())
+    run(store.move(change.id, "checking", "saving", resend_count=1))
+    assert run(store.move(change.id, "checking", "saved")) is False
+    run(store.move(change.id, "saving", "failed", detail="Nothing was written."))
+
+    rows = [row for row in audit_rows(db) if row[0] == "worker"]
+    assert {row[:3] for row in rows} == {("worker", "bridge", "change_state")}
+    assert [(row[3], row[4]["from"], row[5]["state"]) for row in rows] == [
+        (old.id, "pending", "expired"),
+        (change.id, "approved", "saving"),
+        (change.id, "saving", "checking"),
+        (change.id, "checking", "saving"),
+        (change.id, "saving", "failed"),
+    ]
+    assert rows[-1][5] == {"state": "failed", "detail": "Nothing was written.", "resend_count": 1}
+
+
 @pytest.mark.parametrize("to_state", ["saved", "conflict", "failed", "needs_attention"])
 def test_checking_can_end_in(db, store, to_state):
     change = create(store)

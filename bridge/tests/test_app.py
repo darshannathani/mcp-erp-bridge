@@ -1,8 +1,10 @@
 import asyncio
+from dataclasses import replace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from bridge.__main__ import main
 from bridge.app import create_app
 from bridge.config import Settings
 from conftest import encode, make_request
@@ -97,8 +99,16 @@ def test_rate_limit_comes_from_the_settings(tools):
 
 
 class Worker:
-    def __init__(self):
+    """Stops when asked, as long as it is not busy."""
+
+    def __init__(self, busy=False):
         self.events = []
+        self.busy = busy
+        self.stopping = asyncio.Event()
+
+    def stop(self):
+        self.events.append("stop")
+        self.stopping.set()
 
     async def start_up(self):
         self.events.append("start_up")
@@ -106,9 +116,13 @@ class Worker:
     async def run_forever(self):
         self.events.append("running")
         try:
-            await asyncio.Event().wait()
-        finally:
-            self.events.append("stopped")
+            await self.stopping.wait()
+            if self.busy:
+                await asyncio.Event().wait()
+            self.events.append("finished")
+        except asyncio.CancelledError:
+            self.events.append("cancelled")
+            raise
 
 
 def test_worker_runs_as_long_as_the_app(tools):
@@ -118,7 +132,18 @@ def test_worker_runs_as_long_as_the_app(tools):
         client.get("/health")
         assert worker.events == ["start_up", "running"]
 
-    assert worker.events == ["start_up", "running", "stopped"]
+    assert worker.events == ["start_up", "running", "stop", "finished"]
+
+
+def test_a_worker_that_does_not_finish_in_time_is_cancelled(tools):
+    worker = Worker(busy=True)
+    settings = Settings.from_env(ENVIRONMENT)
+    settings = replace(settings, limits=replace(settings.limits, shutdown_grace_seconds=0.1))
+
+    with TestClient(create_app(settings, tools, worker)):
+        pass
+
+    assert worker.events == ["start_up", "running", "stop", "cancelled"]
 
 
 def test_a_crashed_worker_is_logged_without_its_message(tools, caplog):
@@ -127,10 +152,54 @@ def test_a_crashed_worker_is_logged_without_its_message(tools, caplog):
             raise RuntimeError("password=hunter2")
 
     with TestClient(create_app(Settings.from_env(ENVIRONMENT), tools, Crashing())) as client:
-        client.get("/health")
+        assert client.get("/health").status_code == 503
 
-    assert "RuntimeError" in caplog.text
+    assert "RuntimeError at " in caplog.text
+    assert "test_app.py" in caplog.text
     assert "hunter2" not in caplog.text
+
+
+def test_health_fails_when_the_worker_has_ended(tools):
+    class Ending(Worker):
+        async def run_forever(self):
+            pass
+
+    with TestClient(create_app(Settings.from_env(ENVIRONMENT), tools, Ending())) as client:
+        response = client.get("/health")
+
+    assert (response.status_code, response.json()) == (503, {"status": "the worker has stopped"})
+
+
+@pytest.mark.parametrize("value", [None, "", " "])
+@pytest.mark.parametrize("name", ["ERP_PASSWORD", "DATABASE_URL", "ERP_USER", "ERP_READ_URL", "ERP_CHANGE_URL"])
+def test_a_missing_setting_is_named(name, value):
+    environment = ENVIRONMENT | {name: value}
+    if value is None:
+        del environment[name]
+
+    with pytest.raises(ValueError, match=f"^{name} must be set$"):
+        Settings.from_env(environment)
+
+
+def test_the_program_does_not_start_without_its_settings(monkeypatch):
+    for name in ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+
+    with pytest.raises(SystemExit, match="AGENT_TOKENS"):
+        main()
+
+
+def test_the_program_wires_everything(monkeypatch):
+    for name, value in ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    served = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, **options: served.update(options, app=app))
+
+    main()
+
+    assert served["workers"] == 1
+    assert served["port"] == 8080
+    assert "/mcp" in [route.path for route in served["app"].routes]
 
 
 def test_settings():
@@ -167,7 +236,11 @@ def test_limits():
         "lock_retry_interval_seconds": 5,
         "lock_retry_total_seconds": 60,
         "checking_window_minutes": 10,
+        "check_interval_seconds": 15,
         "max_resends": 1,
+        "worker_poll_interval_seconds": 2,
+        "expiry_interval_seconds": 60,
+        "shutdown_grace_seconds": 20,
         "tool_calls_per_minute": 60,
     }
 

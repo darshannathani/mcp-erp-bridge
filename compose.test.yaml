@@ -7,3 +7,6 @@ services:
     ports:
       # Toxiproxy's admin API
       - "127.0.0.1:8474:8474"
+  bridge:
+    environment:
+      TOOL_CALLS_PER_MINUTE: "1000"

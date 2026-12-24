@@ -27,12 +27,31 @@ from bridge.config import Limits, Settings, load_limits
 from bridge.erp import OnCall
 
 _UNFINISHED = "('pending', 'approved', 'saving', 'checking')"
+_EXPIRE = (
+    "UPDATE changes SET state = 'expired', finished_at = now()"
+    " WHERE state = 'pending' AND expires_at <= now()"
+)
 _FINISHED = {"saved", "rejected", "expired", "conflict", "failed", "needs_attention"}
 _PROGRESS_FIELDS = {"detail", "resend_count", "checking_since"}
 _SECRET_KEYS = {"password", "session_id", "authorization"}
 _REMOVED = "[removed]"
 # PostgreSQL can't hold NUL or half a surrogate pair.
 _UNSTORABLE = re.compile("[\x00\ud800-\udfff]")
+
+
+def _audited(update: str) -> str:
+    """An UPDATE of changes that returns the rows and writes their audit rows with them.
+
+    In one statement, so that the audit log has a move exactly if it was made. Its last
+    parameter is the state the changes come from.
+    """
+    return (
+        f"WITH moved AS ({update} RETURNING *), logged AS ("
+        "INSERT INTO audit_log (actor_kind, actor, action, change_id, request, result)"
+        " SELECT 'worker', 'bridge', 'change_state', id, jsonb_build_object('from', %s::text),"
+        " jsonb_build_object('state', state, 'detail', detail, 'resend_count', resend_count)"
+        " FROM moved) SELECT * FROM moved"
+    )
 
 
 @dataclass(frozen=True)
@@ -121,7 +140,9 @@ class Store:
                 self._connect() as (connection, committing),
                 connection.transaction(),
             ):
-                await self._expire(connection, "AND order_number = %s AND line = %s", (order_number, line))
+                await connection.execute(
+                    f"{_EXPIRE} AND order_number = %s AND line = %s", (order_number, line)
+                )
                 cursor = connection.cursor(row_factory=class_row(Change))
                 await cursor.execute(
                     "INSERT INTO changes (order_number, line, kind, before, after, change_counter,"
@@ -154,17 +175,29 @@ class Store:
     async def claim_approved(self) -> Change | None:
         """Take the approved change that was decided first and mark it saving."""
         rows = await self._changes(
-            "UPDATE changes SET state = 'saving' WHERE id ="
-            " (SELECT id FROM changes WHERE state = 'approved'"
-            "  ORDER BY decided_at FOR UPDATE SKIP LOCKED LIMIT 1)"
-            " RETURNING *",
+            _audited(
+                "UPDATE changes SET state = 'saving' WHERE id ="
+                " (SELECT id FROM changes WHERE state = 'approved'"
+                "  ORDER BY decided_at FOR UPDATE SKIP LOCKED LIMIT 1)"
+            ),
+            ("approved",),
             writes=True,
         )
         return rows[0] if rows else None
 
-    async def move(self, id: uuid.UUID, from_state: str, to_state: str, **fields) -> bool:
+    async def move(
+        self,
+        id: uuid.UUID,
+        from_state: str,
+        to_state: str,
+        *,
+        if_resend_count: int | None = None,
+        **fields,
+    ) -> bool:
         """Move a change on. False if it was not in from_state.
 
+        With if_resend_count, also False if it was not at that count. So a move that reaches
+        the database late can't touch a later attempt.
         fields may be detail, resend_count and checking_since. finished_at is set here.
         """
         if unknown := set(fields) - _PROGRESS_FIELDS:
@@ -173,22 +206,23 @@ class Store:
         assignments += [sql.SQL("{} = %s").format(sql.Identifier(name)) for name in fields]
         if to_state in _FINISHED:
             assignments.append(sql.SQL("finished_at = now()"))
-        statement = sql.SQL("UPDATE changes SET {} WHERE id = %s AND state = %s").format(
-            sql.SQL(", ").join(assignments)
-        )
-        async with self._connect() as (connection, committing):
-            committing()
-            cursor = await connection.execute(statement, (to_state, *fields.values(), id, from_state))
-            return cursor.rowcount == 1
+        update = "UPDATE changes SET {} WHERE id = %s AND state = %s"
+        params = [to_state, *fields.values(), id, from_state]
+        if if_resend_count is not None:
+            update += " AND resend_count = %s"
+            params.append(if_resend_count)
+        statement = sql.SQL(_audited(update)).format(sql.SQL(", ").join(assignments))
+        return len(await self._changes(statement, (*params, from_state), writes=True)) == 1
 
     async def recover_interrupted(self) -> int:
-        """After a restart: what was being saved may or may not have been written."""
-        async with self._connect() as (connection, committing):
-            committing()
-            cursor = await connection.execute(
-                "UPDATE changes SET state = 'checking', checking_since = now() WHERE state = 'saving'"
-            )
-            return cursor.rowcount
+        """What nobody is saving any more may or may not have been written: check it.
+
+        Only for when no change is being saved.
+        """
+        statement = _audited(
+            "UPDATE changes SET state = 'checking', checking_since = now() WHERE state = 'saving'"
+        )
+        return len(await self._changes(statement, ("saving",), writes=True))
 
     async def list_checking(self) -> list[Change]:
         return await self._changes(
@@ -197,9 +231,7 @@ class Store:
 
     async def expire_old(self) -> int:
         """Expire the pending changes whose time is up."""
-        async with self._connect() as (connection, committing):
-            committing()
-            return await self._expire(connection)
+        return len(await self._changes(_audited(_EXPIRE), ("pending",), writes=True))
 
     async def audit(
         self,
@@ -249,16 +281,8 @@ class Store:
             text = text.replace(secret, _REMOVED)
         return text
 
-    async def _expire(self, connection, condition: str = "", params: tuple = ()) -> int:
-        cursor = await connection.execute(
-            "UPDATE changes SET state = 'expired', finished_at = now()"
-            f" WHERE state = 'pending' AND expires_at <= now() {condition}",
-            params,
-        )
-        return cursor.rowcount
-
     async def _changes(
-        self, statement: str, params: tuple = (), writes: bool = False
+        self, statement: str | sql.Composed, params: tuple = (), writes: bool = False
     ) -> list[Change]:
         async with self._connect() as (connection, committing):
             if writes:
