@@ -15,6 +15,10 @@ erp_timeout_seconds = 10
 erp_logoff_timeout_seconds = 30
 # How long writing the record of one ERP call may take
 audit_timeout_seconds = 5
+# How long the store may work on one statement
+store_statement_timeout_seconds = 5
+# How long one operation on the store may take in all, even if the store hangs
+store_timeout_seconds = 8
 lock_retry_interval_seconds = 5
 lock_retry_total_seconds = 60
 # How long a lost reply is investigated before a person is asked

@@ -126,10 +126,11 @@ def encode(body):
 
 
 @contextlib.contextmanager
-def lossy(url, cut_on, deliver=True):
+def lossy(url, cut_on, deliver=True, hang=False):
     """A way to the database that breaks when the client sends cut_on. Yields its URL.
 
-    With deliver, the server gets the message and only its reply is lost.
+    With deliver, the server gets the message and only its reply is lost. With hang, the
+    connection stays open, so the client is left waiting.
     """
     target = urlsplit(url)
     listener = socket.create_server(("127.0.0.1", 0))
@@ -141,9 +142,14 @@ def lossy(url, cut_on, deliver=True):
                 if upwards and cut_on in data:
                     cut.set()
                     if not deliver:
+                        if hang:
+                            continue
                         break
                 elif not upwards and cut.is_set():
-                    break  # the server has answered, so it has done the work
+                    # The server has answered, so it has done the work.
+                    if hang:
+                        continue
+                    break
                 sink.sendall(data)
         for end in (source, sink):
             with contextlib.suppress(OSError):

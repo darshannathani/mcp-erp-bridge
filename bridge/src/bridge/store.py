@@ -7,8 +7,10 @@ A write that fails raises StoreUnavailable if it was certainly not made, and
 StoreOutcomeUnknown if it may have been: the statement that commits it was on its way.
 """
 
+import asyncio
 import contextlib
 import re
+import socket
 import uuid
 from collections.abc import Iterable
 from contextvars import ContextVar
@@ -21,7 +23,7 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import class_row
 from psycopg.types.json import Jsonb
 
-from bridge.config import Settings
+from bridge.config import Limits, Settings, load_limits
 from bridge.erp import OnCall
 
 _UNFINISHED = "('pending', 'approved', 'saving', 'checking')"
@@ -78,9 +80,12 @@ class StoreOutcomeUnknown(Exception):
 
 
 class Store:
-    def __init__(self, database_url: str, secrets: Iterable[str] = ()):
+    def __init__(
+        self, database_url: str, secrets: Iterable[str] = (), limits: Limits | None = None
+    ):
         """secrets are removed wherever they turn up in an audit row."""
         self._url = database_url
+        self._limits = limits or load_limits()
         password = conninfo_to_dict(database_url).get("password")
         # Longest first: one secret may hold another.
         self._secrets = sorted(filter(None, {*secrets, password}), key=len, reverse=True)
@@ -88,7 +93,7 @@ class Store:
     @classmethod
     def from_settings(cls, settings: Settings) -> "Store":
         secrets = [*settings.agent_tokens.values(), settings.erp_password]
-        return cls(settings.database_url, secrets)
+        return cls(settings.database_url, secrets, settings.limits)
 
     async def create_change(
         self,
@@ -214,19 +219,13 @@ class Store:
             None if request is None else Jsonb(self._clean(request)),
             None if result is None else Jsonb(self._clean(result)),
         )
-        try:
-            async with self._connect() as (connection, committing):
-                committing()
-                await connection.execute(
-                    "INSERT INTO audit_log (actor_kind, actor, action, change_id, request, result)"
-                    " VALUES (%s, %s, %s, %s, %s, %s)",
-                    row,
-                )
-        except psycopg.Error as error:
-            # The server answered and refused the row, so it is not written.
-            # Type and code only: the message may quote the row.
-            cause = f"{type(error).__name__} {error.sqlstate}"
-            raise StoreUnavailable(cause) from None
+        async with self._connect() as (connection, committing):
+            committing()
+            await connection.execute(
+                "INSERT INTO audit_log (actor_kind, actor, action, change_id, request, result)"
+                " VALUES (%s, %s, %s, %s, %s, %s)",
+                row,
+            )
 
     def _clean(self, value):
         """A copy fit for jsonb, with secrets removed."""
@@ -276,17 +275,44 @@ class Store:
         connection and committing(), to be called before sending what commits a write.
         """
         failure = StoreUnavailable
+        limits = self._limits
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + limits.store_timeout_seconds
+        hung_up = False
 
         def committing() -> None:
             nonlocal failure
             failure = StoreOutcomeUnknown
 
+        def hang_up(connection: psycopg.AsyncConnection) -> None:
+            # Cancelling would wait for the server once more. This ends every wait at once.
+            nonlocal hung_up
+            hung_up = True
+            with contextlib.suppress(OSError, psycopg.Error):
+                family = socket.AF_INET  # not looked at when shutting down
+                with socket.fromfd(connection.fileno(), family, socket.SOCK_STREAM) as end:
+                    end.shutdown(socket.SHUT_RDWR)
+
         try:
-            async with await psycopg.AsyncConnection.connect(
-                self._url, autocommit=True, connect_timeout=5
-            ) as connection:
-                yield connection, committing
-        except (psycopg.OperationalError, psycopg.InterfaceError) as error:
+            connection = await psycopg.AsyncConnection.connect(
+                self._url,
+                autocommit=True,
+                connect_timeout=5,
+                options=f"-c statement_timeout={limits.store_statement_timeout_seconds}s",
+            )
+            timer = loop.call_at(deadline, hang_up, connection)
+            try:
+                async with connection:
+                    yield connection, committing
+            finally:
+                timer.cancel()
+        except psycopg.Error as error:
+            if hung_up:
+                raise failure(f"no answer within {limits.store_timeout_seconds} s") from None
+            if error.diag.severity_nonlocalized == "ERROR":
+                # The server answered that it did not do it, and rolled back.
+                # Type and code only: the message may quote a row.
+                raise StoreUnavailable(f"{type(error).__name__} {error.sqlstate}") from None
             cause = f"{type(error).__name__} {error.sqlstate or ''}: {error}"
             raise failure(self._redact(cause)) from None
 

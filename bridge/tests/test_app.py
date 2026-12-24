@@ -162,6 +162,8 @@ def test_limits():
         "erp_timeout_seconds": 10,
         "erp_logoff_timeout_seconds": 30,
         "audit_timeout_seconds": 5,
+        "store_statement_timeout_seconds": 5,
+        "store_timeout_seconds": 8,
         "lock_retry_interval_seconds": 5,
         "lock_retry_total_seconds": 60,
         "checking_window_minutes": 10,

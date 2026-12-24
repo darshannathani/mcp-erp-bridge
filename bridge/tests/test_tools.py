@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -252,6 +253,7 @@ def test_line_is_a_whole_number(bridge, line):
 
 
 def test_propose_quantity_change(db, bridge):
+    called = datetime.now(UTC)
     result = bridge.call("propose_quantity_change", quantity())
 
     assert result == {
@@ -266,7 +268,7 @@ def test_propose_quantity_change(db, bridge):
         "next_step": "A person must approve this on the approval page. Use get_change_status to follow it.",
     }
     expires = datetime.fromisoformat(result["expires_at"])
-    assert timedelta(minutes=29) < expires - NOW < timedelta(minutes=31)
+    assert timedelta(minutes=29) < expires - called < timedelta(minutes=31)
     assert query(
         db["postgres"],
         "SELECT id::text, state, agent, reason, change_counter, description, supplier_name, unit FROM changes",
@@ -401,7 +403,7 @@ def test_every_state_is_explained(db, bridge, state, words):
 
 def test_a_change_whose_time_is_up_reads_as_expired_before_any_sweep(db, bridge):
     change_id = bridge.call("propose_quantity_change", quantity())["change_id"]
-    later = Bridge(db["bridge_app"], now=lambda: NOW + timedelta(hours=1))
+    later = Bridge(db["bridge_app"], now=lambda: datetime.now(UTC) + timedelta(hours=1))
 
     status = later.call("get_change_status", {"change_id": change_id})
 
@@ -495,6 +497,37 @@ def test_a_proposal_that_fails_before_the_commit(db):
 
     assert error == STORE_DOWN
     assert stored(db) == 0
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "message"),
+    [
+        ("propose_quantity_change", quantity(), STORE_DOWN),
+        ("get_change_status", {"change_id": str(uuid.uuid4())}, NO_STATUS),
+    ],
+)
+def test_the_store_refuses_a_statement(db, bridge, caplog, tool, arguments, message):
+    query(db["postgres"], "ALTER TABLE changes RENAME TO moved")
+    try:
+        error = bridge.call(tool, arguments)
+    finally:
+        query(db["postgres"], "ALTER TABLE moved RENAME TO changes")
+
+    assert error == message
+    assert "UndefinedTable 42P01" in caplog.text
+
+
+@pytest.mark.parametrize(("cut_on", "message"), [(b"BEGIN", STORE_DOWN), (b"COMMIT", "may or may not")])
+def test_the_store_stops_answering(db, bridge, cut_on, message):
+    limits = replace(bridge.settings.limits, store_timeout_seconds=1)
+    with lossy(db["bridge_app"], cut_on, hang=True) as url:
+        stalled = Bridge(url)
+        store = Store(url, limits=limits)
+        stalled.tools = build_tools(stalled.erp, store, stalled.settings, lambda: NOW)
+        stalled.server = McpServer(stalled.tools)
+        error = stalled.call("propose_quantity_change", quantity())
+
+    assert message in error
 
 
 def test_a_reply_about_another_order_is_not_used(db, bridge):

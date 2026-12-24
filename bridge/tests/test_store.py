@@ -1,7 +1,9 @@
 """The store against a real PostgreSQL, set up by the scripts in store/."""
 
 import asyncio
+import time
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -9,7 +11,7 @@ import httpx
 import psycopg
 import pytest
 
-from bridge.config import Settings
+from bridge.config import Settings, load_limits
 from bridge.erp import ErpClient, ErpUnavailable
 from bridge.store import (
     LineBusy,
@@ -301,13 +303,18 @@ def test_the_bridge_cannot_insert_a_decided_change(db, column):
     )
 
 
-@pytest.mark.parametrize("state", ["pending", "approved", "saving", "checking"])
-@pytest.mark.parametrize("target", ["approved", "rejected"])
+@pytest.mark.parametrize(
+    ("state", "target"),
+    [
+        (state, target)
+        for state in ("pending", "approved", "saving", "checking")
+        for target in ("approved", "rejected")
+        if state != target
+    ],
+)
 def test_the_bridge_can_never_approve_or_reject(db, store, state, target):
     change = create(store)
     reach(db, store, change.id, state)
-    if state == target:
-        return
 
     refused(db["bridge_app"], "UPDATE changes SET state = %s WHERE id = %s", target, change.id)
 
@@ -562,3 +569,51 @@ def test_a_write_that_never_reaches_the_store(name):
 
     with pytest.raises(StoreUnavailable):
         run(calls[name](store))
+
+
+# Time limits, and errors that are not about the connection
+
+
+def impatient(url, **limits):
+    return Store(url, limits=replace(load_limits(), **limits))
+
+
+def test_a_statement_that_takes_too_long_is_given_up(db, store):
+    change = create(store)
+    store = impatient(db["bridge_app"], store_statement_timeout_seconds=1)
+
+    with psycopg.connect(db["postgres"]) as other:
+        other.execute("SELECT * FROM changes FOR UPDATE")
+        # The server says that it gave up, so this is not in doubt.
+        with pytest.raises(StoreUnavailable, match="QueryCanceled"):
+            run(store.move(change.id, "pending", "expired"))
+
+    assert states(db) == ["pending"]
+
+
+@pytest.mark.parametrize(
+    ("cut_on", "deliver", "failure", "after"),
+    [
+        (b"BEGIN", False, StoreUnavailable, []),
+        (b"COMMIT", False, StoreOutcomeUnknown, []),
+        (b"COMMIT", True, StoreOutcomeUnknown, ["pending"]),
+    ],
+)
+def test_a_store_that_stops_answering(db, cut_on, deliver, failure, after):
+    with lossy(db["bridge_app"], cut_on, deliver, hang=True) as url:
+        started = time.monotonic()
+        with pytest.raises(failure, match="no answer within 1 s"):
+            create(impatient(url, store_timeout_seconds=1))
+        assert time.monotonic() - started < 3
+
+    assert states(db) == after
+
+
+def test_a_statement_the_database_refuses_was_not_written(db, store):
+    change = create(store)
+
+    with pytest.raises(StoreUnavailable) as error:
+        run(store.move(change.id, "pending", "saved"))
+
+    assert str(error.value) == "CheckViolation 23514"
+    assert states(db) == ["pending"]
