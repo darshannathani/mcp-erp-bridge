@@ -119,7 +119,7 @@ The Inspector keeps the server only until its container is recreated.
 ## Architecture
 
 ```mermaid
-flowchart LR
+flowchart TB
     agent["AI agent<br/>(any MCP client)"]
     person["Person<br/>(web browser)"]
     inspector["inspector<br/>127.0.0.1:6274"]
