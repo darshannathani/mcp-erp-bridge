@@ -6,14 +6,56 @@ This repository is a working demo of that. It is an MCP server in front of a sta
 
 ## Three moments
 
-<!-- RECORDING: put the screen recording of the three moments here. -->
-> **Recording goes here.**
-
 | Moment | What happens | End |
 |---|---|---|
 | `normal` | The agent proposes a new delivery date and a person approves it. | saved, 1 history row |
 | `lost-reply` | The ERP saves, but its reply is cut. The bridge reads the ERP's change history instead of sending again. | saved, 1 history row |
 | `conflict` | Another user edits the order after the preview. The approval does not overwrite it. | conflict, 0 history rows |
+
+This is what `docker compose run --rm demo lost-reply --auto-approve` printed:
+
+```text
+The ERP saves, but its reply is lost. No double write.
+
+1. The agent picks an order line
+   Order 4500004719, line 30
+   Aluminium profile 40 x 40, from Kestrel Fasteners
+
+2. The agent proposes a new delivery date
+   Delivery date: 2027-01-02 now, 2027-01-09 proposed
+   Reason given: Supplier confirmed a one-week delay
+   Change f06b6532-5ab1-40ce-b6fa-85d2d3878ea9 is pending.
+   Nothing has been written: there is no tool that approves.
+
+3. The network is set to lose the ERP's reply
+   The ERP will get the write. Its answer will never arrive.
+
+4. A person approves
+   demo-approver approved it on the approval page.
+   (--auto-approve: the demo logged in as that person.)
+
+5. The ERP saves, but the bridge hears nothing
+   The ERP has the change already.
+   The bridge still says: saving
+   A simple retry would now write it a second time.
+
+6. The bridge looks before it sends again
+   state: saving
+   state: saved
+   (finished after another 11 seconds)
+   The bridge reports: The bridge had no record of the ERP's confirmation,
+   but the ERP's change history shows that the change was written.
+
+7. What the ERP holds now
+   Delivery date before: 2027-01-02
+   Delivery date now:    2027-01-09
+   ERP history rows for this change: 1
+     line 30: EINDT 20270102 -> 20270109, by user BRIDGE
+
+(The network fault is removed.)
+
+Result: saved, 1 history row.
+```
 
 ## Quick start
 
